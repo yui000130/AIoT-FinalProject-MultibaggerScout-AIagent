@@ -243,7 +243,13 @@ def render(text, res):
 def chat_answer(msg, res, key):
     """對話回答：句中不顯示證據編號（比較好讀），改在下方收合的「數字來源」列出；核對仍以含編號的原文進行。"""
     ids = list(dict.fromkeys(i for g in CITE_RE.findall(msg) for i in re.split(r"\s*[,，、]\s*", g)))
-    text = re.sub(r"\s*" + CITE_RE.pattern, "", msg)
+    text = re.sub(r"[ \t]*" + CITE_RE.pattern, "", msg)
+    # LLM 有時把條列接在句子後面（「…上市。- 主要…」）：句末後的「- 」補成換行，清單前空一行才會排成條列
+    text = re.sub(r"(?<=[。！？；)）])[ \t]*-[ \t]+", "\n- ", text)
+    text = re.sub(r"(?<!\n)\n- ", "\n\n- ", text, count=1)
+    # 條列後面的結語（不是「- 」開頭）要空一行，否則會被併進最後一個條列
+    text = re.sub(r"(\n- [^\n]*)\n(?!- |\n)", r"\1\n\n", text)
+    text = re.sub(r"(\n- [^\n]*?[。！？])[ \t]*(這只是[^\n]*)$", r"\1\n\n\2", text)
     st.markdown(text.replace("<", "&lt;").replace(">", "&gt;"))   # 只擋 HTML，保留 Markdown 連結
     if not ids:
         return
@@ -275,9 +281,22 @@ def bullets(title, items, res):
                     unsafe_allow_html=True)
 
 
-def report_section(res):
+def report_section(res, use_llm=False):
     rep = res["report"]
     badge, why = STATUS.get(res["status"], (res["status"], ""))
+    if use_llm and res["status"] != "limited":   # 白話摘要：只在按下「產生分析報告」後產生（同樣經數字核對）
+        key = ("plain", res["stock_id"], res["as_of"])
+        s = ss()
+        if key not in s:
+            with st.spinner("整理白話重點…"):
+                try:
+                    s[key] = agent.plain_summary(res)
+                except agent.LLMError:
+                    s[key] = None
+        if s[key]:
+            with st.container(border=True):
+                st.markdown("#### 📌 白話重點")
+                chat_answer(s[key], res, key=f"plain_{res['stock_id']}_{res['as_of']}")
     with st.container(border=True):
         st.markdown(f"#### 📝 Agent 分析報告　<span style='font-size:0.8rem;color:#9CA3AF'>{badge}｜{why}</span>",
                     unsafe_allow_html=True)
@@ -316,6 +335,9 @@ def labeled_dataset():
 def level_track_record():
     """三輪測試年（2018–2020）依潛力等級分組的實際多倍股比例（y_main = 1；UNKNOWN 不計）。
     名次與 agent.score_model 相同：當年評分樣本依 LightGBM 分數由高到低。"""
+    saved = dp.BASE / "results" / "e1_level_hits.csv"     # evaluate.run_level_hits()（線上精簡版沒有 models/ 也能讀）
+    if saved.exists():
+        return pd.read_csv(saved)
     import train
     rows = []
     for n, f in enumerate(train.FOLDS, start=1):
@@ -507,14 +529,17 @@ def chat_section(sid, year, res):
     if out.get("status") == "clarify":
         history.append(("assistant", out["message"]))
     elif out.get("external"):
-        msg = out["answer"] + ("" if out["status"] == "ok" else "（限制說明）")
-        msg += "\n\n🌐 外部資料：證交所重大訊息，回答中的數字與日期已和原文比對；不是投資建議。"
+        msg = out["answer"]
+        used = [{"company_profile": "公開資訊觀測站公司基本資料", "company_news": "證交所重大訊息"}[t]
+                for t in out.get("tools_ran", [])]
+        if used and out.get("official"):
+            msg += f"\n\n🌐 外部資料：{'、'.join(used)}（回答中的數字與日期已和原文比對）；不是投資建議。"
         if out.get("media"):
             msg += "\n\n**相關媒體標題**（程式依名稱比對，未經 AI 整理）：\n" + "\n".join(
                 f"- [{md_safe(m['title'])}]({m['link']})　{m['source']} {m['time']}" for m in out["media"])
         history.append(("assistant", msg))
     elif "answer" in out:
-        history.append(("assistant", out["answer"] + ("" if out["status"] == "ok" else "（限制說明）")))
+        history.append(("assistant", out["answer"]))
     else:
         history.append(("assistant", "這個問題請改用上方的搜尋重新分析。"))
     st.rerun()
@@ -573,6 +598,19 @@ def screener():
     df, n, info = res
     keep = ["高"] if tier != "高＋中（前 20%）" else ["高", "中"]
     view = df[df["等級"].isin(keep)].copy()
+    # 條件篩選（DESIGN 2.1 F5）：只縮小清單，名次與等級仍是全市場排名
+    f1, f2 = st.columns([2, 1])
+    inds = f1.multiselect("產業", sorted(view["產業"].dropna().unique()), key=f"screen_ind_{year}",
+                          placeholder="全部產業")
+    cap = f2.selectbox("最低市值", [0, 50, 100, 300, 1000], key="screen_cap",
+                       format_func=lambda v: "不限" if v == 0 else f"{v:,} 億元以上")
+    if inds:
+        view = view[view["產業"].isin(inds)]
+    if cap:
+        view = view[view["市值（億元）"] >= cap]
+    if view.empty:
+        st.caption("沒有符合條件的股票。")
+        return
     known = view["y_main"].notna().any()
     show = pd.DataFrame({
         "名次": view["名次"], "代號": view["代號"], "名稱": view["名稱"], "產業": view["產業"], "等級": view["等級"],
@@ -581,7 +619,8 @@ def screener():
     if known:
         show["事後：多倍股？"] = view["y_main"].map({1: "✅ 是", 0: "❌ 否"}).fillna("➖ 無法判定")
         show["事後：5 年含息報酬"] = view["5 年含息報酬"] * 100
-    st.caption(f"{dp.feature_date(year):%Y-%m-%d} 全市場 {n} 家評分樣本中，模型分數最高的 {len(view)} 家。"
+    st.caption(f"{dp.feature_date(year):%Y-%m-%d} 全市場 {n} 家評分樣本中，等級為{'、'.join(keep)}"
+               f"{'且符合篩選條件' if (inds or cap) else ''}的 {len(view)} 家（名次是全市場排名）。"
                f"模型：訓練特徵年 {info['train_years'][0]}–{info['train_years'][-1]}；{info['tested']}。"
                "點一列可直接開啟分析。")
     pct = st.column_config.NumberColumn(format="%.1f%%")
@@ -705,7 +744,7 @@ def analysis_main(sid, year):
             st.rerun()
         st.caption("尚未呼叫 LLM：下方先顯示程式產生的模板報告。")
 
-    report_section(res)
+    report_section(res, use_llm=(sid, year) in s["llm_on"])
     st.markdown(f'<div class="mbs-foot">ⓘ {DISCLAIMER}　資料來源：FinMind</div>', unsafe_allow_html=True)
     return res
 
@@ -738,8 +777,8 @@ def page_news():
                 badge = "✅ 已核對" if ev["status"] == "ok" else "🧾 原文主旨（LLM 未使用或未通過核對）"
                 st.markdown(f"**📌 重大訊息精選**　<span style='color:#9CA3AF;font-size:0.8rem'>"
                             f"發言日 {ev['date']}｜{badge}</span>", unsafe_allow_html=True)
-                if ev.get("llm_error"):
-                    st.caption(f"LLM 無法使用：{ev['llm_error']}")
+                if ev.get("llm_error"):          # 不顯示錯誤細節（公開網站不洩漏設定）；只說明目前是原文
+                    st.caption("目前無法使用 AI 整理，先列出各公司的原文主旨（每家一則）。")
                 fake = {"web_items": ev["wmap"]}
                 for e in ev["events"]:
                     cat = e.get("category", "")
@@ -793,6 +832,171 @@ def page_news():
             st.caption("媒體頭條中沒有提到這家公司。")
 
 
+# ───────────── 回測成果（DESIGN 2.3 延伸 F6；只讀 results/ 的彙總數字） ─────────────
+BLUE, ORANGE, GRAY, BAND = "#338ced", "#e76624", "#6B7280", "#374151"   # 參考色盤深色 slot 1、2；其他為中性色
+RESULTS = dp.BASE / "results"
+
+
+@st.cache_data(show_spinner=False)
+def load_results():
+    out = {k: pd.read_csv(RESULTS / f"{k}.csv") for k in ("e1_ranking", "e1_random", "e2_portfolio", "e5_sensitivity")}
+    net = RESULTS / "e2_portfolio_net.csv"          # evaluate.run_e2_costs()（延伸，扣交易成本）
+    out["e2_net"] = pd.read_csv(net) if net.exists() else None
+    return out
+
+
+def _axis():
+    return alt.Axis(labelColor="#9CA3AF", titleColor="#9CA3AF", gridColor="#2A2E38", domainColor="#4B5563",
+                    tickCount=6, labelOverlap=True)
+
+
+def e1_chart(r, metric):
+    """每輪一列：各方法的指標（點），灰色帶是隨機 1,000 次的第 5～95 百分位，灰線是隨機平均。"""
+    rk, rnd = r["e1_ranking"], r["e1_random"]
+    d = rk[rk["方法"] != "隨機（1,000 次平均）"][["測試特徵年", "方法", metric]].rename(columns={metric: "值"})
+    d["輪"] = d["測試特徵年"].map(lambda y: f"{y} 年")
+    d["顏色"] = d["方法"].map(lambda m: "LightGBM（本專題模型）" if m == "LightGBM" else "比較方法")
+    band = rnd[rnd["指標"] == metric].assign(輪=lambda x: x["測試特徵年"].map(lambda y: f"{y} 年"))
+    y = alt.Y("方法:N", title=None, sort=list(d["方法"].unique()), axis=_axis())
+    top = float(max(d["值"].max(), band["第 95 百分位"].max())) * 1.12
+    scale = alt.Scale(domain=[0, top])          # 三輪共用同一個 X 軸範圍，才能互相比較
+    x = alt.X("值:Q", title=metric, axis=_axis(), scale=scale)
+    out = []
+    for rnd_name in sorted(d["輪"].unique()):
+        dd, bb = d[d["輪"] == rnd_name], band[band["輪"] == rnd_name]
+        rect = alt.Chart(bb).mark_rect(color=BAND, opacity=0.6).encode(
+            x=alt.X("第 5 百分位:Q", title=metric, axis=_axis(), scale=scale), x2="第 95 百分位:Q",
+            tooltip=[alt.Tooltip("第 5 百分位:Q", format=".3f"), alt.Tooltip("第 95 百分位:Q", format=".3f")])
+        mean = alt.Chart(bb).mark_rule(color="#9CA3AF", strokeDash=[3, 3]).encode(
+            x=alt.X("平均:Q", scale=scale), tooltip=[alt.Tooltip("平均:Q", title="隨機平均", format=".3f")])
+        pts = alt.Chart(dd).mark_point(filled=True, size=110, opacity=1).encode(
+            x=x, y=y, color=alt.Color("顏色:N", scale=alt.Scale(domain=["LightGBM（本專題模型）", "比較方法"],
+                                                               range=[BLUE, "#9CA3AF"]),
+                                      legend=alt.Legend(title=None, orient="top", labelColor="#D1D5DB")),
+            tooltip=["方法", alt.Tooltip("值:Q", title=metric, format=".3f")])
+        out.append(alt.layer(rect, mean, pts).properties(height=150, title=alt.TitleParams(
+            f"{rnd_name}（第 {sorted(d['輪'].unique()).index(rnd_name) + 1} 輪）", color="#D1D5DB", anchor="start")))
+    return alt.vconcat(*out, spacing=18).configure_view(stroke=None).configure(background="transparent")
+
+
+def e2_chart(r):
+    e2 = r["e2_portfolio"].copy()
+    e2["輪"] = e2["測試特徵年"].map(lambda y: f"{y} 年")
+    e2["報酬%"] = e2["5 年累積含息報酬"] * 100
+    rnd = e2[e2["方法"].str.startswith("隨機")].assign(lo=lambda x: x["報酬第 5 百分位"] * 100,
+                                                      hi=lambda x: x["報酬第 95 百分位"] * 100)
+    pts = e2[~e2["方法"].str.startswith("隨機")].copy()
+    names = {"LightGBM 前 50": "LightGBM 前 50 檔", "邏輯迴歸 前 50": "邏輯迴歸 前 50 檔", "0050 買進持有": "0050 買進持有"}
+    pts["方法"] = pts["方法"].map(names)
+    y = alt.Y("輪:N", title=None, axis=_axis())
+    x = alt.X("報酬%:Q", title="5 年累積含息報酬（%）", axis=_axis())
+    rect = alt.Chart(rnd).mark_bar(color=BAND, opacity=0.7).encode(
+        x=alt.X("lo:Q", title="5 年累積含息報酬（%）", axis=_axis()), x2="hi:Q", y=y,
+        tooltip=[alt.Tooltip("lo:Q", title="隨機 50 檔第 5 百分位", format=".0f"),
+                 alt.Tooltip("hi:Q", title="隨機 50 檔第 95 百分位", format=".0f")])
+    dots = alt.Chart(pts).mark_point(filled=True, size=130, opacity=1).encode(
+        x=x, y=y, shape=alt.Shape("方法:N", legend=None),
+        color=alt.Color("方法:N", scale=alt.Scale(domain=list(names.values()), range=[BLUE, "#9CA3AF", ORANGE]),
+                        legend=alt.Legend(title=None, orient="top", labelColor="#D1D5DB")),
+        tooltip=["輪", "方法", alt.Tooltip("報酬%:Q", title="5 年累積含息報酬（%）", format=".0f"),
+                 alt.Tooltip("最大回撤:Q", format=".1%")])
+    return alt.layer(rect, dots).properties(height=230).configure_view(stroke=None).configure(background="transparent")
+
+
+def page_backtest():
+    _, mid, _ = st.columns([1, 8, 1])
+    with mid:
+        st.markdown("### 📊 回測成果")
+        st.caption("三輪 walk-forward 測試（測試特徵年 2018、2019、2020，每輪只用 5 年前已揭曉的標記訓練）。"
+                   "數字全部讀自 `results/` 的實驗結果（DESIGN 11.5），網站不重新計算。"
+                   "三輪的 5 年測試期互相重疊，不是三個獨立實驗。")
+        r = load_results()
+        e1, rnd = r["e1_ranking"], r["e1_random"]
+        lg = e1[e1["方法"] == "LightGBM"].merge(rnd, left_on=["輪次", "測試特徵年"], right_on=["輪次", "測試特徵年"])
+        beats = {m: int((lg[lg["指標"] == m][m] > lg[lg["指標"] == m]["第 95 百分位"]).sum())
+                 for m in ("Precision@20", "Precision@50", "PR-AUC")}
+        e2 = r["e2_portfolio"]
+        lg2 = e2[e2["方法"] == "LightGBM 前 50"].set_index("輪次")["5 年累積含息報酬"]
+        b2 = e2[e2["方法"] == "0050 買進持有"].set_index("輪次")["5 年累積含息報酬"]
+        c = st.columns(3)
+        with c[0]:
+            card("PR-AUC 勝過隨機", f"{beats['PR-AUC']} / 3 輪", "高於隨機 1,000 次的第 95 百分位")
+        with c[1]:
+            card("Precision@50 勝過隨機", f"{beats['Precision@50']} / 3 輪", "前 50 名中多倍股比例")
+        with c[2]:
+            net = r["e2_net"]
+            if net is not None:
+                lg2 = net[net["方法"] == "LightGBM 前 50"].set_index("輪次")["5 年累積含息報酬（扣成本）"]
+                b2 = net[net["方法"] == "0050 買進持有"].set_index("輪次")["5 年累積含息報酬（扣成本）"]
+            card("前 50 檔贏過 0050", f"{int((lg2 > b2).sum())} / 3 輪",
+                 "5 年累積含息報酬（" + ("扣交易成本" if net is not None else "毛報酬") + "）")
+
+        st.markdown("#### ① 排序品質：模型有沒有把多倍股排在前面（E1）")
+        metric = st.segmented_control("指標", ["PR-AUC", "Precision@50", "Precision@20"], default="PR-AUC",
+                                      key="bt_metric", label_visibility="collapsed")
+        st.altair_chart(e1_chart(r, metric or "PR-AUC"), width="stretch")
+        st.caption("灰色帶：隨機選股 1,000 次的第 5～95 百分位；虛線：隨機平均。藍點落在灰色帶右側才算明顯勝過隨機。"
+                   "Precision@50＝模型前 50 名中實際成為多倍股的比例；PR-AUC 綜合看整個排序。")
+        with st.expander("表格"):
+            st.dataframe(e1[["測試特徵年", "方法", "可評估筆數", "正例", "基準正例率", "Precision@20", "Precision@50",
+                             "Recall@50", "PR-AUC"]], hide_index=True, width="stretch")
+
+        st.markdown("#### ② 照模型買會怎樣：前 50 檔等權持有 5 年（E2）")
+        mode = "毛報酬"
+        if r["e2_net"] is not None:
+            mode = st.segmented_control("報酬", ["毛報酬", "扣交易成本"], default="扣交易成本", key="bt_cost",
+                                        label_visibility="collapsed") or "扣交易成本"
+        rr = r
+        if mode == "扣交易成本":
+            n = r["e2_net"].set_index(["輪次", "方法"])
+            e2n = r["e2_portfolio"].copy()
+            idx = list(zip(e2n["輪次"], e2n["方法"]))
+            e2n["5 年累積含息報酬"] = [n.at[i, "5 年累積含息報酬（扣成本）"] for i in idx]
+            e2n["報酬第 5 百分位"] = [n.at[i, "報酬第 5 百分位（扣成本）"] for i in idx]
+            e2n["報酬第 95 百分位"] = [n.at[i, "報酬第 95 百分位（扣成本）"] for i in idx]
+            rr = dict(r, e2_portfolio=e2n)
+        st.altair_chart(e2_chart(rr), width="stretch")
+        st.caption("灰色條：隨機挑 50 檔 1,000 次的第 5～95 百分位；期間下市以最後交易價暫估。"
+                   + ("扣交易成本：手續費 0.1425% 買賣各一次（不打折）、證交稅股票 0.3%、0050 為 0.1%（`results/e2_portfolio_net.csv`）。"
+                      if mode == "扣交易成本" else "毛報酬：未計手續費與稅。"))
+        with st.expander("表格"):
+            show = e2[["測試特徵年", "進場日", "出場日", "方法", "5 年累積含息報酬", "最大回撤", "期間下市"]].copy()
+            st.dataframe(show, hide_index=True, width="stretch", column_config={
+                "5 年累積含息報酬": st.column_config.NumberColumn(format="percent"),
+                "最大回撤": st.column_config.NumberColumn(format="percent")})
+
+        st.markdown("#### ③ 潛力等級過去的命中比例")
+        tr = level_track_record()
+        lv = tr.groupby("等級")[["家數", "多倍股"]].sum().reindex(["高", "中", "低", "全體（基準）"]).reset_index()
+        lv["比例"] = lv["多倍股"] / lv["家數"] * 100
+        lv["順序"] = range(len(lv))
+        base = float(lv.loc[lv["等級"] == "全體（基準）", "比例"].iloc[0])
+        bars = alt.Chart(lv[lv["等級"] != "全體（基準）"]).mark_bar(color=BLUE, cornerRadiusEnd=4).encode(
+            y=alt.Y("等級:N", sort=alt.EncodingSortField("順序"), title=None, axis=_axis()),
+            x=alt.X("比例:Q", title="實際成為多倍股的比例（%）", axis=_axis()),
+            tooltip=["等級", "家數", "多倍股", alt.Tooltip("比例:Q", format=".1f")])
+        rule = alt.Chart(pd.DataFrame({"x": [base], "t": [f"全體基準 {base:.1f}%"]})).encode(x="x:Q")
+        st.altair_chart(alt.layer(bars, rule.mark_rule(color="#9CA3AF", strokeDash=[4, 4]),
+                                  rule.mark_text(color="#9CA3AF", align="left", dx=4, baseline="top", y=0).encode(text="t:N"))
+                        .properties(height=150).configure_view(stroke=None).configure(background="transparent"),
+                        width="stretch")
+        st.caption("三輪合計。等級依當年全市場名次（前 5% 高、5%～20% 中）。「高」只比基準略高，而且低於「中」：等級只代表相對排序。")
+
+        st.markdown("#### ④ 換一種多倍股定義，結論會變嗎（E5）")
+        e5 = r["e5_sensitivity"]
+        summ = (e5.groupby("標記")["高於隨機第 95 百分位"].agg(["sum", "count"]).reset_index()
+                .rename(columns={"sum": "勝過隨機的次數", "count": "總次數（3 輪 × 4 指標）"}))
+        st.dataframe(summ, hide_index=True, width="stretch")
+        st.caption("每種定義各自重新訓練 LightGBM（參數不變）。沒有一種定義在三輪都最好；第 2 輪（2019）在所有定義下都沒有勝過隨機。")
+
+        with st.container(border=True):
+            st.markdown("**怎麼解讀**")
+            st.markdown("- 模型的排序只有部分輪次、部分指標明顯勝過隨機，訊號弱且不穩定。\n"
+                        "- 多倍股本來就非常稀少（約 3%），即使排在前面，多數仍不會成為多倍股。\n"
+                        "- 這也是為什麼網站把模型分數當作「排序參考」，並一定附上反對證據、相似的失敗案例與不確定性。")
+        st.markdown(f'<div class="mbs-foot">ⓘ {DISCLAIMER}</div>', unsafe_allow_html=True)
+
+
 def page_history():
     s = ss()
     st.markdown("### 🕘 分析紀錄（本次開啟）")
@@ -813,6 +1017,7 @@ PAGES = {
     "home": st.Page(page_home, title="首頁", icon="🏠", default=True, url_path="home"),
     "analysis": st.Page(page_analysis, title="分析", icon="📈", url_path="analysis"),
     "news": st.Page(page_news, title="新聞", icon="📰", url_path="news"),
+    "backtest": st.Page(page_backtest, title="回測", icon="📊", url_path="backtest"),
     "history": st.Page(page_history, title="歷史", icon="🕘", url_path="history"),
 }
 
@@ -827,4 +1032,5 @@ def main():
     st.navigation(list(PAGES.values()), position="top").run()
 
 
-main()
+if __name__ == "__main__":     # streamlit run 時成立；public_app.py 匯入本檔時不執行
+    main()

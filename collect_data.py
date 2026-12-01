@@ -23,6 +23,7 @@ collect_data.py －全市場資料收集
   python collect_data.py --merge      # 不抓資料，只把已抓的小檔合併成 Parquet
   python collect_data.py --status     # 不抓資料，只看目前進度（收集中也可以另開視窗看）
   python collect_data.py --refresh-twse  # 重新下載證交所的上市與終止上市清單，再開始收集
+  python collect_data.py --update-prices # 只補抓上市中股票與 0050 的最新股價（2026-12-01 加入；只更新 parts/，不合併）
 
 研究範圍（2026-11-12 起改用證交所官網的兩份公開清單，見 DESIGN.md 5.1、5.2）：
   - 現在上市的普通股：證交所 ISIN 清單（含上市日期；上櫃轉上市記的是轉上市那天）
@@ -340,6 +341,51 @@ def merge_parts():
         log(f"合併 {ds}：{len(files)} 檔 → {len(df):,} 列（{out.relative_to(BASE)}）")
 
 
+UPDATE_MAX_FAILS = 3    # --update-prices：連續失敗幾次就停止（避免連續送錯誤請求，例如 403 被封鎖）
+
+
+def update_prices():
+    """補抓最新股價（2026-12-01 加入，使用者同意）：上市中股票與 0050 的 TaiwanStockPrice，
+    從各檔小檔的最後日期隔天抓到今天，接在原小檔後面（同日期以新資料為準）。
+
+    只更新 data/raw/parts/，不合併成 data/raw/TaiwanStockPrice.parquet（建資料集用的正式檔不變）；
+    已完成的實驗只用到 2025-04 以前的股價，不受影響。主要給 chat_app.py 的 K 線顯示最新走勢。
+    """
+    ds = "TaiwanStockPrice"
+    uni = get_universe()
+    stocks = [BENCHMARK_ID] + list(uni.loc[uni["status"] == "上市中", "stock_id"])
+    today = pd.Timestamp.today().normalize()
+    log("=" * 70)
+    log(f"補抓最新股價：{len(stocks)} 檔（上市中＋0050），只更新 parts/，不合併")
+    fails, done, added, skipped = 0, 0, 0, 0
+    for i, sid in enumerate(stocks, 1):
+        path = part_path(ds, sid)
+        old = pd.read_parquet(path) if path.exists() else pd.DataFrame()
+        last = pd.to_datetime(old["date"]).max() if len(old) else pd.Timestamp(START_DATE) - pd.Timedelta(days=1)
+        if last >= today - pd.Timedelta(days=1):
+            skipped += 1
+            continue
+        df = fetch_with_quota(ds, sid, (last + pd.Timedelta(days=1)).strftime("%Y-%m-%d"))
+        STATE["api"] += 1
+        if df is None:
+            fails += 1
+            if fails >= UPDATE_MAX_FAILS:
+                log(f"連續 {fails} 次失敗，停止補抓（已更新 {done} 檔）；確認網路或 Token 後再重跑，會從各檔最後日期接著抓")
+                return
+            continue
+        fails = 0
+        if len(df):
+            new = pd.concat([old, df], ignore_index=True)
+            new["date"] = new["date"].astype(str)
+            new = new.drop_duplicates("date", keep="last").sort_values("date")
+            save_part(ds, sid, new)
+            added += len(df)
+        done += 1
+        if i % 50 == 0:
+            log(f"[{i:>4}/{len(stocks)}] 已更新 {done} 檔、新增 {added:,} 列、略過（已是最新）{skipped} 檔")
+    log(f"補抓完成：更新 {done} 檔、新增 {added:,} 列、略過 {skipped} 檔，呼叫 API {STATE['api']} 次")
+
+
 # ───────────── 主程式 ─────────────
 def main():
     ap = argparse.ArgumentParser(description="收集全市場 FinMind 資料（可中斷、可接續）")
@@ -347,11 +393,17 @@ def main():
     ap.add_argument("--merge", action="store_true", help="不抓資料，只合併已抓的小檔")
     ap.add_argument("--status", action="store_true", help="不抓資料，只顯示目前進度")
     ap.add_argument("--refresh-twse", action="store_true", help="重新下載證交所上市與終止上市清單")
+    ap.add_argument("--update-prices", action="store_true",
+                    help="只補抓上市中股票與 0050 的最新股價（接在 parts/ 小檔後面，不合併）")
     args = ap.parse_args()
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     if args.status:
         print_status()
+        return
+    if args.update_prices:
+        STATE["began"] = datetime.now()
+        update_prices()
         return
     if args.merge:
         merge_parts()

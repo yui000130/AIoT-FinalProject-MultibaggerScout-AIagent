@@ -347,6 +347,9 @@ def check_rules(stock_id, year, log, features=None):
 
 
 # ───────────── LLM 呼叫（Gemini REST，快取） ─────────────
+LLM_GUARD = None   # 呼叫 Gemini API 前執行的檢查（public_app.py 設定每日上限）；預設不啟用，E4 與本機行為不變
+
+
 class LLMError(RuntimeError):
     """LLM 無法使用（金鑰錯誤、每日額度用完、連續失敗）；呼叫端改用模板報告或停止。"""
 
@@ -372,8 +375,10 @@ def _retry_seconds(err_json, default=60):
     return default
 
 
-def llm_call(system, prompt, rep=0):
+def llm_call(system, prompt, rep=0, lenient=False):
     """呼叫 Gemini 並回傳解析後的 JSON；同一 (模型, 系統提示, 提示, 重複編號) 只呼叫一次（cache/llm/）。
+
+    lenient=True：允許字串內有換行等控制字元（追問與新聞用，條列回答常含換行）；預設 False，與 E4 執行時相同。
 
     429：依伺服器建議時間等待後重試（最多 LLM_MAX_WAITS 次）；每日額度用完、400／401／403 立即停止；
     5xx 或連線錯誤：等待 10、30、60 秒重試，仍失敗則停止。
@@ -383,7 +388,9 @@ def llm_call(system, prompt, rep=0):
     path = LLM_CACHE / f"{h}.json"
     if path.exists():
         text = json.loads(path.read_text(encoding="utf-8"))["text"]
-        return json.loads(text)
+        return json.loads(text, strict=not lenient)
+    if LLM_GUARD is not None:                       # 只在真的要呼叫 API 時檢查（讀快取不算）；線上精簡版用來限制每日次數
+        LLM_GUARD()
     body = {"systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
@@ -401,7 +408,7 @@ def llm_call(system, prompt, rep=0):
             path.write_text(json.dumps({"model": LLM_MODEL, "rep": rep, "text": text,
                                         "created": pd.Timestamp.now().isoformat()}, ensure_ascii=False),
                             encoding="utf-8")
-            return json.loads(text)              # 不是合法 JSON 時由呼叫端當成一次失敗的生成
+            return json.loads(text, strict=not lenient)   # 不是合法 JSON 時由呼叫端當成一次失敗的生成
         if r is not None and r.status_code == 429:
             info = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
             if "PerDay" in json.dumps(info) or waits >= LLM_MAX_WAITS:
@@ -707,16 +714,20 @@ FOLLOW_TOOLS = {   # 追問時才由 Planner 選用的查詢工具（2026-12-01 
     "compare_industry": "同產業比較：分析當年同產業各特徵的中位數，以及本股在同業中的名次",
     "feature_history": "歷年趨勢：本股最近 5 個特徵年（到分析年為止）的 10 項特徵",
     "company_news": "公司近況：證交所重大訊息（LLM 整理並核對原文）＋媒體標題（只列連結）；只用於最新一年的分析日",
+    "company_profile": "公司在做什麼：公開資訊觀測站的主要經營業務、產業、成立與上市日期、經營者（目前資料）",
 }
 TOOLS.update(FOLLOW_TOOLS)
 # Planner 沒選到時的關鍵字規則（程式判斷，與 LLM 的選擇取聯集）
 FOLLOW_KEYWORDS = {"compare_industry": ("同業", "同產業", "同行", "產業比", "跟產業", "和產業", "產業中位", "產業平均"),
                    "feature_history": ("歷年", "過去幾年", "這幾年", "近幾年", "變化", "以前", "往年", "逐年"),
-                   "company_news": ("新聞", "消息", "近況", "重大訊息", "公告", "產業趨勢", "展望", "前景")}
+                   "company_news": ("新聞", "消息", "近況", "重大訊息", "公告", "產業趨勢", "展望", "前景",
+                                    "網路", "上網", "搜尋", "google", "Google", "查一下"),
+                   "company_profile": ("做什麼", "做啥", "在做", "本業", "業務", "產品", "介紹", "什麼公司", "哪一行",
+                                       "做哪", "幹嘛", "網路", "上網", "搜尋", "google", "Google", "查一下")}
 
 SYSTEM_PLANNER = """你是台股個股分析系統的 Planner，只做兩件事：判斷意圖、從工具白名單中選工具。不回答問題、不產生任何數字。
 意圖只有三種：analyze（分析一檔新的股票）、follow_up（針對上一份報告追問）、clarify（缺少股票或看不懂，需要請使用者補充）。
-follow_up 時，如果問題需要報告以外的資料，可以選 compare_industry（和同產業比較）、feature_history（這檔過去幾年的特徵變化）或 company_news（公司最近的公告與新聞、近況、展望）；不需要就給空清單。
+follow_up 時，如果問題需要報告以外的資料，可以選 compare_industry（和同產業比較）、feature_history（這檔過去幾年的特徵變化）、company_news（公司最近的公告與新聞、近況、展望）或 company_profile（公司是做什麼的、本業、產品）；不需要就給空清單。
 只輸出 JSON：{"intent": "analyze|follow_up|clarify", "tools": ["工具名稱"], "reason": "一句話"}"""
 
 
@@ -840,6 +851,7 @@ SYSTEM_FOLLOW = """你是台股研究助理，對象是一般投資人，不是�
 - 「模型看重某因素」不代表該數值高或低、便宜或貴（例如帳面/市值很低也可能讓排名往前）。
   描述高低、貴或便宜時，只能依照「特徵水準（程式判斷）」或領域規則、同業比較的結果，不可從 SHAP 方向推論。
   第 90 百分位門檻 → 比九成的公司都高（只能用在「觸發領域規則」時）；潛力等級「高」→ 當年全市場排名前 5%
+- 證據包沒有「追加查詢 → 同產業比較」時，不可說「同業」「同產業」，改說「全市場」（特徵水準是和全市場比）。
 - 不要自己估算「幾成」「大部分」這類比例。同業比較直接寫名次（例如「同業 240 家中第 43 名」，數字照證據並標註），
   或只寫「比同業中位數高／低」。
 - 使用者說「看好」時，不要糾正用詞，直接說明「模型把它排在前面的原因」，最後一句提醒這只是排序、不是買賣建議。
@@ -929,31 +941,39 @@ def feature_levels(stock_id, year):
     return out
 
 
-def company_news_answer(question, session, rep=0):
-    """追問工具 company_news。外部資料是「今天」的資訊，只在分析日為最新一年時使用（DESIGN 5.5）。"""
+def company_news_answer(question, session, rep=0, tools=("company_news",)):
+    """追問工具 company_news（近況）與 company_profile（公司在做什麼）。
+    兩者都是「今天」的外部資料：新聞只在分析日為最新一年時使用（DESIGN 5.5）；
+    公司基本資料（主要業務）變動慢，過去的分析日也提供，但回答後標明「目前的資料，不是分析當時的」。"""
     import news                                      # 延遲匯入（news.py 會呼叫本模組的 llm_call）
     year = int(session["ctx"]["as_of"][:4])
-    if year != LAST_YEAR:
-        return {"status": "limited", "tools_ran": [], "attempts": [],
-                "answer": f"這份報告的分析日是 {session['ctx']['as_of']}，公司近況與新聞是今天的資訊，"
-                          "用在過去的分析日等於偷看未來，所以不提供。請把分析日切到最新一年再問。"}
+    want_news = "company_news" in tools and year == LAST_YEAR
+    want_profile = True          # 公司基本資料一律附上（有快取，成本低）；沒有新聞時也不會卡在同一句
+    note = ""
+    if "company_news" in tools and year != LAST_YEAR:
+        note = (f"（這份報告的分析日是 {session['ctx']['as_of']}；今天的新聞用在過去的分析日等於偷看未來，所以只提供公司基本資料。"
+                "想看近況請把分析日切到最新一年。）")
     if session["tool_calls"] + 1 > MAX_TOOL_CALLS:
         return {"status": "limited", "tools_ran": [], "attempts": [], "answer": "已達每份報告的工具呼叫上限。"}
     web = session.setdefault("web_items", {})
-    out = news.company_news(question, session["stock_id"], session["name"], start=len(web) + 1, rep=rep)
+    out = news.company_news(question, session["stock_id"], session["name"], start=len(web) + 1, rep=rep,
+                            want_profile=want_profile, want_news=want_news)
     web.update(out["wmap"])
     session["tool_calls"] += 1
-    return {"status": out["status"], "answer": out["answer"], "attempts": out["attempts"],
-            "tools_ran": ["company_news"], "external": True, "media": out["media"],
+    if year != LAST_YEAR and out["wmap"]:
+        note = note or "（公司基本資料是目前的資料，不一定等於分析當時的狀況。）"
+    ran = [t for t, on in (("company_profile", want_profile), ("company_news", want_news)) if on]
+    return {"status": out["status"], "answer": out["answer"] + (f"\n\n{note}" if note else ""),
+            "attempts": out["attempts"], "tools_ran": ran, "external": True, "media": out["media"],
             "official": list(out["wmap"].values())}
 
 
 def follow_up(question, session, rep=0, tools=()):
     """追問：用上一份報告的證據、固定的方法說明，以及 Planner 選的查詢工具（同產業比較、歷年趨勢）回答；
     同樣核對數字，最多 3 輪，失敗時回覆限制說明。
-    company_news（外部資料）另走 news.company_news：數字回原文核對，媒體標題只列連結。"""
-    if "company_news" in tools:
-        return company_news_answer(question, session, rep=rep)
+    company_news／company_profile（外部資料）另走 news.company_news：數字回原文核對，媒體標題只列連結。"""
+    if "company_news" in tools or "company_profile" in tools:
+        return company_news_answer(question, session, rep=rep, tools=tools)
     ran = run_follow_tools(session, tools)
     ctx, errors, attempts = session["ctx"], [], []
     base = {"證據包": session["bundle"], "上一份報告": session["report"], "方法說明": methodology(),
@@ -963,7 +983,7 @@ def follow_up(question, session, rep=0, tools=()):
         if errors:
             prompt += "\n\n上一版回答核對未通過，請修正：\n" + "\n".join(f"- {e}" for e in errors[:30])
         try:
-            ans = llm_call(SYSTEM_FOLLOW, prompt, rep=rep)
+            ans = llm_call(SYSTEM_FOLLOW, prompt, rep=rep, lenient=True)
             errors = check_text(str(ans.get("answer", "")), ans.get("evidence_ids") or [], ctx) \
                 if isinstance(ans, dict) and ans.get("answer") else ["沒有回答"]
         except ValueError:
@@ -977,6 +997,17 @@ def follow_up(question, session, rep=0, tools=()):
                     "attempts": attempts, "tools_ran": ran}
     return {"status": "limited", "answer": "這個問題無法用目前的證據可靠回答（回答三次都未通過數字核對）。",
             "attempts": attempts, "tools_ran": ran}
+
+
+PLAIN_SUMMARY_Q = ("請用一般投資人看得懂的白話，整理這份報告最重要的 3 個重點：模型把它排在哪裡、主要原因、最需要注意的風險。"
+                   "不要用術語，每點一句。")
+
+
+def plain_summary(session, rep=0):
+    """報告上方的白話摘要（2026-12-01，延伸）：沿用追問的白話提示詞與數字核對（follow_up，不呼叫 Planner、不用查詢工具）；
+    原本的結構化報告不變（E4 評的是報告本身）。失敗時回傳 None，網頁就不顯示摘要。"""
+    out = follow_up(PLAIN_SUMMARY_Q, session, rep=rep, tools=())
+    return out["answer"] if out.get("status") == "ok" else None
 
 
 def analyze(query, request_date=None, session=None, rep=0):
@@ -1057,10 +1088,19 @@ def self_check():
         assert run_follow_tools(s, list(FOLLOW_TOOLS)) == []   # 同一份報告不重複執行
     print("追問工具：3 檔同產業中位數與手算一致、歷年趨勢不超過分析年、新證據可被核對、不重複執行")
     # 6. 外部資料只用於最新一年：過去的分析日一律拒絕（不連網）
-    old = run_analysis("2317", 2019, use_llm=False)
-    r = company_news_answer("最近有什麼新聞", old)
-    assert r["status"] == "limited" and not r["tools_ran"] and "web_items" not in old
-    print("company_news：過去的分析日不使用今天的新聞（避免前視）")
+    import news
+    saved = news.fetch_official, news.fetch_profile, news.fetch_media
+
+    def no_news():
+        raise AssertionError("過去的分析日不可讀取今天的新聞")
+    news.fetch_official, news.fetch_profile, news.fetch_media = no_news, (lambda sid: None), (lambda force=False: ([], ""))
+    try:
+        old = run_analysis("2317", 2019, use_llm=False)
+        r = company_news_answer("最近有什麼新聞", old, tools=("company_news",))
+        assert "company_news" not in r["tools_ran"] and "偷看未來" in r["answer"] and not r["official"]
+    finally:
+        news.fetch_official, news.fetch_profile, news.fetch_media = saved
+    print("company_news：過去的分析日不讀取今天的新聞（避免前視），只提供公司基本資料並標明")
 
 
 if __name__ == "__main__":

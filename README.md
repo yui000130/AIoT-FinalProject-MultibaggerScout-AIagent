@@ -6,6 +6,8 @@
 
 > **免責聲明**：本專題為大學課程的研究與教學用途，所有輸出皆不構成任何投資建議。投資有風險，請自行判斷。
 
+📘 **怎麼啟動、怎麼操作、每個畫面怎麼看：見 [USAGE.md（使用說明）](USAGE.md)**
+
 完整系統設計請見 **[DESIGN.md](DESIGN.md)**。
 
 ---
@@ -119,14 +121,19 @@
 
 - [x] 基本面確認加入 EPS 條件（另存為 `y_main_eps`；幾乎不篩選，主要標記仍只用營收，見 DESIGN 11.4）
 - [x] E5 敏感度分析（[`evaluate.py`](evaluate.py)）：對照標記 `y_raw` 與營收門檻 5% / 10% / 15% 各自重訓 LightGBM；門檻 10%、15% 勝過隨機的輪次多於 `y_raw` 與 5%，沒有單一門檻三輪皆最好；結果見 [`results/e5_sensitivity.csv`](results/e5_sensitivity.csv) 與 DESIGN 11.5（觀察期 3 年、結束價 5 / 60 日列為 Future Work）
+- [x] 對話式網站（[`chat_app.py`](chat_app.py)，2026-12-01，只在本機）：首頁高潛力股清單（全市場篩選 F5 第一版）、K 線、多倍股雷達、右側可收合對話（追問可問方法、同業比較、歷年變化、公司介紹與近況）
+- [x] 新聞與公司資訊（[`news.py`](news.py)）：證交所重大訊息與公開資訊觀測站公司基本資料（Gemini 整理，數字與日期回原文核對）；經濟日報、工商時報、TechNews、MoneyDJ 只列標題與連結（這些網站不允許 AI 使用內容）
 - [ ] E4 使用者人工評分
-- [ ] 網站全市場篩選頁、回測成果頁，部署至 Streamlit Community Cloud
+- [x] 網站回測成果頁（F6）與全市場篩選的條件篩選（產業、市值）：`chat_app.py`「回測」頁與首頁
+- [x] E2 納入交易成本（[`results/e2_portfolio_net.csv`](results/e2_portfolio_net.csv)）：手續費與證交稅，報酬約少 1 個百分點，結論不變
+- [x] 線上精簡版 [`public_app.py`](public_app.py)（高潛力股清單、AI 分析與多倍股雷達、回測、當日重要事件、方法說明；不含 FinMind 數值；每日 AI 上限），已模擬部署測試
+- [ ] 實際部署至 Streamlit Community Cloud（步驟見下方「線上精簡版」，由專案擁有者執行）
 
 各項目未完成時的替代方案見 [DESIGN.md](DESIGN.md) 第 2.3 節。
 
 ### 不納入本專題（列為 Future Work）
 
-重大訊息摘要、RAG 知識庫、補齊已下市公司財報、其他領域規則（資產成長快於 EBITDA 成長、景氣循環股）、使用季報與當年度月營收。
+RAG 知識庫、補齊已下市公司財報、其他領域規則（資產成長快於 EBITDA 成長、景氣循環股）、使用季報與當年度月營收。
 
 ---
 
@@ -175,14 +182,40 @@ streamlit run app.py       # 瀏覽器開啟 http://localhost:8501（全市場�
 
 ```bash
 streamlit run chat_app.py --server.address localhost --server.port 8503 --theme.base dark
+python collect_data.py --update-prices   # （選用）補抓上市中股票與 0050 的最新股價，K 線才會畫到最近（約 1,100 次 API）
 ```
 
 | 頁面 | 內容 |
 |---|---|
-| 首頁 | 高潛力股清單：選分析日，列出當年模型分數前 5%（可加列前 20%），點一列開啟分析；2020 年以前另列事後結果 |
-| 分析 | K 線（只畫到分析日）、評分卡、多倍股雷達（全市場位置、各等級過去命中比例、與過去多倍股比較、最像的過去多倍股、事後結果）、Agent 報告；右側可收合的對話：可追問報告、方法（門檻怎麼算）、同業比較、歷年變化、公司近況（只用於最新一年的分析日）；K 線可顯示分析日之後的走勢（淡藍底色，模型不使用） |
+| 首頁 | 高潛力股清單：選分析日，列出當年模型分數前 5%（可加列前 20%），可依產業、最低市值篩選，點一列開啟分析；2020 年以前另列事後結果 |
+| 分析 | K 線（只畫到分析日）、評分卡、多倍股雷達（全市場位置、各等級過去命中比例、與過去多倍股比較、最像的過去多倍股、事後結果）、Agent 報告；右側可收合的對話：可追問報告、方法（門檻怎麼算）、同業比較、歷年變化、公司在做什麼（公開資訊觀測站主要業務）、公司近況（只用於最新一年的分析日）；K 線可顯示分析日之後的走勢（淡藍底色，模型不使用） |
+| 回測 | E1 排序品質（各方法 vs 隨機區間）、E2 前 50 檔 5 年報酬 vs 0050、各潛力等級命中比例、E5 不同定義（只讀 `results/`） |
 | 新聞 | 當日重要事件：證交所重大訊息由 Gemini 精選（數字與日期回原文核對）；經濟日報、工商時報、TechNews、MoneyDJ 的 RSS 只列標題與連結（不交給 AI）；目前分析股票的近期消息 |
 | 歷史 | 本次開啟後分析過的股票 |
+
+### 線上精簡版（可公開部署）
+
+`public_app.py` 只放**不含 FinMind 個股原始數值**的內容：**高潛力股清單**（名次、等級、分數、產業、規模，2018–2020 附事後結果）、**AI 分析**（公開分析包＋官方資料，含多倍股雷達、AI 報告與提問）、回測（`results/` 彙總數字）、當日重要事件（證交所重大訊息＋媒體頭條連結）、方法說明、關於。K 線與財報數值只在本機的 `chat_app.py`。
+
+**公開分析包**（`public/public_pack.json`）由 `python export_public.py` 在本機匯出：最新一年每檔的名次、等級、分數、模型看重的因素（推高或拉低）、特徵在全市場偏高或偏低、規則是否觸發、相似案例；不含財報、股價、特徵值與門檻。每年重跑 `build_dataset.py`、`train.py` 後要再匯出一次。
+
+| 安全設計 | 說明 |
+|---|---|
+| 不散布授權資料 | 不讀 `data/`、`models/`；只用 repo 內的彙總結果與官方開放資料 |
+| 限制 AI 用量 | 全站每天最多 200 次真實呼叫 Gemini（讀快取不算，超過改用程式產生的報告）；每位訪客每次瀏覽最多 10 次；提問最多 200 字；當日精選每天最多呼叫一次 |
+| 金鑰不進 repo | 只從環境變數讀取；`.env`、`.streamlit/secrets.toml` 都在 `.gitignore` |
+| 連結安全 | 媒體連結只接受該媒體自己網域的 http(s)；頁面文字跳脫 HTML |
+| 不洩漏設定 | 訪客模式隱藏開發者選單、不顯示錯誤細節（`.streamlit/config.toml`） |
+
+**部署步驟（由專案擁有者執行）**：
+
+1. 本機先試看：`streamlit run public_app.py`
+2. 確認 repo 沒有 `data/`、`models/`、`cache/`、`.env`（`git status` 與 GitHub 網頁各看一次）
+3. 到 [Streamlit Community Cloud](https://share.streamlit.io/) 用 GitHub 登入 → New app → 選本 repo、分支 `main`、主檔案 `public_app.py`
+4. （選用）Advanced settings → Secrets 填入 `GEMINI_API_KEY = "..."`；不填時「當日重要事件」改列原文主旨
+5. 部署後檢查：六個分頁都能開、沒有個股股價或財報數字、看不到開發者選單
+
+> 名次、分數等分析結果由 FinMind 資料衍生，正式公開前建議再確認授權（例如詢問老師或查看 FinMind 使用條款）。訪問密碼目前沒有加，需要時可以再加。
 
 計算規則與限制（例如正式資料集建立前不做前 5% 排名、減資與分割的還原、興櫃期間排除、價格異常與 IFRS 口徑改變的處理）見 [DESIGN.md](DESIGN.md) 第 11.3 節。
 
@@ -267,6 +300,10 @@ streamlit run chat_app.py --server.address localhost --server.port 8503 --theme.
 ├── app.py                    # Streamlit 網站（資料管線 Demo＋個股分析頁）
 ├── chat_app.py               # 對話式網站（高潛力股清單、K 線、多倍股雷達、報告、對話；只在本機）
 ├── news.py                   # 證交所重大訊息與媒體 RSS（快取在 cache/news/，不上傳）
+├── public_app.py             # 線上精簡版（高潛力股、AI 分析、回測、當日重要事件、方法說明；可公開部署）
+├── public_agent.py           # 線上版 AI Agent（只用公開分析包與官方資料）
+├── export_public.py          # 匯出公開分析包與清單 public/*.json（不含 FinMind 數值）
+├── USAGE.md                  # 使用說明
 ├── analysis_page.py          # 個股分析頁（F1–F4；按下按鈕才呼叫 Gemini）
 ├── knowledge/                # 規則說明與文獻出處
 │   └── README.md

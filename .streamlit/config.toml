@@ -1,0 +1,16 @@
+# Streamlit 設定（2026-12-01；本機與線上精簡版共用）
+# 金鑰不要寫在這裡：線上請用 Streamlit Community Cloud 的 Secrets（.streamlit/secrets.toml 已在 .gitignore）
+
+[theme]
+base = "dark"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# 訪客模式：隱藏開發者選單與 Deploy 按鈕
+toolbarMode = "viewer"
+showErrorDetails = false
+
+[server]
+enableXsrfProtection = true

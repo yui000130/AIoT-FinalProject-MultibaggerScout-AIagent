@@ -28,3 +28,6 @@ github_repo_prompt.md
 # 收集的原始資料與模型（很大，不上傳）
 data/
 models/
+
+# Streamlit 機密設定（線上部署的金鑰），不要上傳
+.streamlit/secrets.toml

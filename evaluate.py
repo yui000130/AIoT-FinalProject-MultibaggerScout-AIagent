@@ -767,6 +767,65 @@ def run_e5():
     return out
 
 
+E2_NET_CSV = BASE / "results" / "e2_portfolio_net.csv"
+FEE = 0.001425          # 券商手續費（買、賣各一次；不打折，保守）
+TAX_STOCK = 0.003       # 證券交易稅：普通股（賣出）
+TAX_ETF = 0.001         # 證券交易稅：ETF（0050，賣出）
+
+
+def run_e2_costs():
+    """（延伸）E2 納入交易成本（2026-12-01，使用者同意；DESIGN 2.3「E2 納入手續費與稅費」）。
+
+    E2 是等權買進、持有不再平衡，每一檔只買一次、賣一次（期間下市也在下市時賣出），
+    所以每檔的期末價值都乘上同一個因子：淨值 ＝ 毛值 ×（1 − 手續費 − 證交稅）÷（1 ＋ 手續費），
+    整個組合的淨報酬可以由毛報酬精確換算，不需重跑回測。隨機組合的百分位同樣換算（單調轉換，順序不變）。
+    最大回撤不換算（只差進場那一次的成本）。只讀 results/e2_portfolio.csv，另存 results/e2_portfolio_net.csv，不改原檔。
+    """
+    e2 = pd.read_csv(E2_CSV)
+    rows = []
+    for _, r in e2.iterrows():
+        tax = TAX_ETF if r["方法"].startswith("0050") else TAX_STOCK
+        k = (1 - FEE - tax) / (1 + FEE)
+
+        def net(g):
+            return None if pd.isna(g) else (1 + g) * k - 1
+        rows.append({"輪次": r["輪次"], "測試特徵年": r["測試特徵年"], "方法": r["方法"],
+                     "5 年累積含息報酬（毛）": r["5 年累積含息報酬"], "5 年累積含息報酬（扣成本）": net(r["5 年累積含息報酬"]),
+                     "報酬第 5 百分位（扣成本）": net(r["報酬第 5 百分位"]), "報酬第 95 百分位（扣成本）": net(r["報酬第 95 百分位"]),
+                     "成本假設": f"手續費 {FEE:.4%} ×2、證交稅 {tax:.1%}"})
+    out = pd.DataFrame(rows)
+    out.round(4).to_csv(E2_NET_CSV, index=False, encoding="utf-8-sig")
+    print(f"已輸出 {E2_NET_CSV.relative_to(BASE)}")
+    print(out[["測試特徵年", "方法", "5 年累積含息報酬（毛）", "5 年累積含息報酬（扣成本）"]].round(4).to_string(index=False))
+    return out
+
+
+LEVEL_HITS_CSV = BASE / "results" / "e1_level_hits.csv"
+
+
+def run_level_hits():
+    """（延伸）三輪測試年各潛力等級實際成為多倍股的比例（2026-12-01；網站「多倍股雷達」與回測頁用）。
+
+    名次與 agent.score_year 相同：當年評分樣本依 LightGBM 分數由高到低、同分依代號；
+    等級：前 5% 高、5%～20% 中、其餘低（DESIGN 第 6 節）。比例只算 y_main 可判定的列。
+    只輸出彙總數字（家數、多倍股數），供不含原始資料的線上精簡版讀取。
+    """
+    from agent import potential_level
+    rows = []
+    for n, f in enumerate(train.FOLDS, start=1):
+        s = pd.read_parquet(train.MODEL_DIR / f"scores_round{n}.parquet")
+        s = s.sort_values(["score_lgbm", "代號"], ascending=[False, True]).assign(rank=lambda x: range(1, len(x) + 1))
+        s["等級"] = [potential_level(r, len(s)) for r in s["rank"]]
+        s = s[s["y_main"].notna()]
+        for lv, g in list(s.groupby("等級")) + [("全體（基準）", s)]:
+            rows.append({"輪次": n, "測試年": f["test"], "等級": lv, "家數": len(g), "多倍股": int(g["y_main"].sum())})
+    out = pd.DataFrame(rows)
+    out.to_csv(LEVEL_HITS_CSV, index=False, encoding="utf-8-sig")
+    print(f"已輸出 {LEVEL_HITS_CSV.relative_to(BASE)}")
+    print(out.groupby("等級")[["家數", "多倍股"]].sum().to_string())
+    return out
+
+
 def main():
     """依序執行 E1、E2、E3；（延伸）E5 尚未實作。"""
     out, rand = run_e1()

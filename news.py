@@ -33,6 +33,12 @@ MEDIA_FEEDS = {
     "TechNews 科技新報": "https://technews.tw/feed/",
     "MoneyDJ": "https://www.moneydj.com/KMDJ/RssCenter.aspx?svc=NR&fno=1&arg=MB010000",
 }
+MEDIA_DOMAINS = {   # 每家媒體只接受自己網域的 https／http 連結（防止 RSS 內容被竄改時出現假連結）
+    "經濟日報": ("udn.com",),
+    "工商時報": ("ctee.com.tw",),
+    "TechNews 科技新報": ("technews.tw",),
+    "MoneyDJ": ("moneydj.com",),
+}
 MEDIA_MAX_AGE_MIN = 60
 MEDIA_KEEP = 3000          # 本機最多保留的媒體標題數
 MAX_REWRITE = 3
@@ -81,6 +87,71 @@ def fetch_official():
     return rows
 
 
+BASIC_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"      # 證交所：上市公司基本資料（開放資料）
+MOPS_PROFILE_URL = "https://mops.twse.com.tw/mops/api/t05st03"           # 公開資訊觀測站：公司基本資料（含主要經營業務）
+MOPS_PROFILE_LINK = "https://mops.twse.com.tw/mops/#/web/t05st03"
+PROFILE_MAX_AGE_DAYS = 30
+
+
+def fetch_profile(stock_id):
+    """公司基本資料：公開資訊觀測站（主要經營業務、產業、成立與上市日期、董事長、總經理、資本額、網址）。
+    每檔每 30 天最多查一次（cache/news/profile_代號.json）；查不到時回傳 None。"""
+    NEWS_DIR.mkdir(parents=True, exist_ok=True)
+    path = NEWS_DIR / f"profile_{stock_id}.json"
+    if path.exists():
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        if pd.Timestamp.now() - pd.Timestamp(cached["fetched"]) < pd.Timedelta(days=PROFILE_MAX_AGE_DAYS):
+            return cached["profile"]
+    try:
+        r = requests.post(MOPS_PROFILE_URL, json={"companyId": stock_id}, headers=UA, timeout=30)
+        r.raise_for_status()
+        res = r.json().get("result") or {}
+    except (requests.RequestException, ValueError):
+        return json.loads(path.read_text(encoding="utf-8"))["profile"] if path.exists() else None
+
+    def val(k):
+        v = res.get(k)
+        v = v.get("value") if isinstance(v, dict) and not v.get("isHidden") else (None if isinstance(v, dict) else v)
+        return _clean(v) if v not in (None, "") else ""
+
+    def roc(s):   # 民國 89/09/27 → 2000-09-27
+        m = re.fullmatch(r"(\d{2,3})/(\d{2})/(\d{2})", s)
+        return f"{int(m.group(1)) + 1911}-{m.group(2)}-{m.group(3)}" if m else s
+
+    if not val("companyName"):
+        return None
+    prof = {"stock_id": stock_id, "name": val("companyAbbreviation") or val("companyName"),
+            "full_name": val("companyName"), "industry": val("industryCategory"), "main_business": val("mainBusiness"),
+            "established": roc(val("establishDate")), "listed": roc(val("listingDate")),
+            "chairman": val("chairman"), "president": val("president"), "capital": val("capitalAmount"),
+            "website": val("internetAddress"), "english_name": val("companyEnglishName")}
+    path.write_text(json.dumps({"fetched": pd.Timestamp.now().isoformat(), "profile": prof}, ensure_ascii=False),
+                    encoding="utf-8")
+    return prof
+
+
+def profile_item(prof):
+    """公司基本資料轉成可引用、可核對的外部資料項目（W 編號由 with_ids 給）。"""
+    text = (f"{prof['full_name']}（{prof['stock_id']}），產業：{prof['industry']}；主要經營業務：{prof['main_business']}；"
+            f"成立日期 {prof['established']}；上市日期 {prof['listed']}；董事長 {prof['chairman']}；總經理 {prof['president']}；"
+            f"實收資本額 {prof['capital']}；網址 {prof['website']}")
+    return {"date": "", "time": "", "stock_id": prof["stock_id"], "name": prof["name"], "subject": text,
+            "clause": "", "fact_date": "", "detail": "", "source": "公開資訊觀測站 公司基本資料",
+            "link": MOPS_PROFILE_LINK, "kind": "profile"}
+
+
+def safe_link(link, source):
+    """連結必須是 http(s)，且主機名稱屬於該媒體自己的網域；否則回傳空字串（不顯示）。"""
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(link)
+    except ValueError:
+        return ""
+    host = (u.hostname or "").lower()
+    ok = u.scheme in ("http", "https") and any(host == d or host.endswith("." + d) for d in MEDIA_DOMAINS.get(source, ()))
+    return link if ok else ""
+
+
 def _parse_time(s):
     s = (s or "").strip()
     try:
@@ -111,7 +182,7 @@ def fetch_media(force=False):
             except (requests.RequestException, ET.ParseError):
                 continue
             for it in ch.findall("item") if ch is not None else []:
-                link = (it.findtext("link") or "").strip()
+                link = safe_link((it.findtext("link") or "").strip(), src)   # 網域不符就丟掉
                 if link and link not in have:
                     t = _parse_time(it.findtext("pubDate"))
                     store["items"].append({"source": src, "title": _clean(it.findtext("title")), "link": link,
@@ -120,7 +191,8 @@ def fetch_media(force=False):
         store["items"] = sorted(store["items"], key=lambda x: x["time"], reverse=True)[:MEDIA_KEEP]
         store["fetched"] = pd.Timestamp.now().isoformat()
         path.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
-    return store["items"], store["fetched"]
+    # 舊快取也再檢查一次網域（快取檔可能是加入檢查前存的）
+    return [x for x in store["items"] if safe_link(x["link"], x["source"])], store["fetched"]
 
 
 def media_matching(words, items=None, limit=8):
@@ -174,10 +246,14 @@ SYSTEM_EVENTS = """你是台股新聞編輯，只能根據提供的「證交所�
 優先挑選：財報與營收重大變化、併購與重大投資、重大合約或訂單、增資減資與股利、重大訴訟或災害、經營權變動。例行性公告（例如股東會議事錄、更正作業）不要挑。
 只輸出 JSON：{"events": [{"text": "……[W001]", "ids": ["W001"], "category": "類別（例如：股利、財報、併購、合約、人事、其他）"}]}"""
 
-SYSTEM_COMPANY = """你是台股研究助理，只能根據提供的「這家公司近期的證交所重大訊息」回答使用者的問題。
-規則：只用提供的重大訊息，不可加入其他資訊、推測產業趨勢或預測股價，不給買賣建議。
-數字、日期、民國年照原文寫法，不可換算或自行計算；每句標註來源編號，例如「……[W003]」。
-如果重大訊息不足以回答，明說「近期重大訊息沒有提到」，並說明可以參考下方的媒體標題。
+SYSTEM_COMPANY = """你是台股研究助理，對象是一般投資人。只能根據提供的「外部資料」回答：公司基本資料（公開資訊觀測站）與近期重大訊息（證交所）。
+寫法：第一句直接回答問題（白話），接著最多 3 個條列（「- 」開頭，每點一句）。整體不超過 150 字。
+- 介紹公司時：用白話說明它做什麼（依「主要經營業務」）、屬於什麼產業，必要時補成立或上市時間；不要逐項抄寫基本資料。
+- 問近況時：挑最重要的 1～3 則重大訊息，用白話說明；如果沒有重大訊息，先說「最近沒有重大訊息」，再用公司基本資料簡短介紹它在做什麼。
+- 使用者要求「上網查」「Google」時：說明你能查的是官方的公司資料與重大訊息（並直接用它們回答），不能做一般網路搜尋。
+規則：只用提供的資料，不可加入其他知識、推測產業趨勢或預測股價，不給買賣建議。
+數字、日期、民國年照原文寫法，不可換算或自行計算；每句句末標註來源編號，例如「……[W001]」。
+資料不足時明說「官方資料沒有提到」，並提醒可以參考下方的媒體標題。
 只輸出 JSON：{"answer": "回答", "ids": ["W001"]}"""
 
 
@@ -186,7 +262,7 @@ def _llm(system, payload, errors, rep=0):
     prompt = json.dumps(payload, ensure_ascii=False)
     if errors:
         prompt += "\n\n上一版核對未通過，請修正：\n" + "\n".join(f"- {e}" for e in errors[:30])
-    return agent.llm_call(system, prompt, rep=rep)
+    return agent.llm_call(system, prompt, rep=rep, lenient=True)
 
 
 def daily_events(official=None):
@@ -218,22 +294,39 @@ def daily_events(official=None):
 
 
 def _template_events(wmap):
-    return [{"text": f"{v['stock_id']} {v['name']}：{v['subject'][:80]} [{k}]", "ids": [k], "category": "原文"}
-            for k, v in list(wmap.items())[:N_EVENTS]]
+    """LLM 不能用時：每家公司只列第一則（避免同一家公司洗版），最多 N_EVENTS 則，原文主旨照列。"""
+    out, seen = [], set()
+    for k, v in wmap.items():
+        if v["stock_id"] in seen:
+            continue
+        seen.add(v["stock_id"])
+        out.append({"text": f"{v['stock_id']} {v['name']}：{v['subject'][:80]} [{k}]", "ids": [k], "category": "原文"})
+        if len(out) >= N_EVENTS:
+            break
+    return out
 
 
-def company_news(question, stock_id, name, start=1, rep=0):
-    """追問工具 company_news：這家公司近期（本機已累積天數）的重大訊息 → LLM 回答並核對；另附媒體標題（程式比對，不給 LLM）。"""
+def company_news(question, stock_id, name, start=1, rep=0, want_profile=True, want_news=True):
+    """追問工具 company_profile／company_news：公司基本資料＋近期（本機已累積天數）的重大訊息 → LLM 回答並核對；
+    另附媒體標題（程式比對，不給 LLM）。沒有重大訊息時用公司基本資料回答，不會卡在同一句。"""
     import agent
-    official = [x for x in fetch_official() if x["stock_id"] == stock_id][:20]
-    media = media_matching([name, stock_id])
-    wmap = with_ids(official, start=start)
+    items = []
+    prof = fetch_profile(stock_id) if want_profile else None
+    if prof:
+        items.append(profile_item(prof))
+    if want_news:
+        items += [x for x in fetch_official() if x["stock_id"] == stock_id][:20]
+    media = media_matching([name, stock_id]) if want_news else []
+    wmap = with_ids(items, start=start)
     base = {"status": "limited", "wmap": wmap, "media": media, "attempts": []}
     if not wmap:
-        return dict(base, answer=f"本機目前沒有 {stock_id} {name} 的證交所重大訊息（只從開始抓取的那天起累積）。")
+        return dict(base, answer=f"目前查不到 {stock_id} {name} 的官方公司資料或近期重大訊息"
+                                 + ("，可以參考下方的媒體標題。" if media else "。"))
     payload = {"公司": f"{stock_id} {name}", "問題": question,
-               "重大訊息": [{"id": k, "發言日期": v["date"], "主旨": v["subject"], "說明": v["detail"][:600]}
-                            for k, v in wmap.items()]}
+               "外部資料": [{"id": k, "類型": "公司基本資料" if v.get("kind") == "profile" else "重大訊息",
+                             "發言日期": v["date"], "內容": v["subject"], "說明": v["detail"][:600]}
+                            for k, v in wmap.items()],
+               "備註": "" if want_news else "這次只提供公司基本資料（分析日不是最新一年，不提供今天的新聞）"}
     errors = []
     for attempt in range(1, MAX_REWRITE + 1):
         try:
