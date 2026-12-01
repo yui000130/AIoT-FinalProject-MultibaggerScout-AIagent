@@ -10,6 +10,9 @@ app.py －Streamlit 網站（資料管線 Demo＋個股分析）
   4. 個股分析（analysis_page.py、agent.py）：F1–F4；模型分數、名次與潛力等級、SHAP、相似案例、領域規則、
      經數字核對的 Agent 報告與追問
 
+  本機有原始資料（data/raw/ 或 cache/ 的 30 檔抽樣）才顯示分頁 2、3 與分頁 1 的個股例子；
+  沒有原始資料時（例如線上試做）只顯示分頁 1 的說明文字與分頁 4，避免再散布 FinMind 原始數值。
+
 之後規劃加入的頁面（見 DESIGN.md）：
   - （延伸）全市場篩選、回測成果
 
@@ -164,6 +167,9 @@ def section_target(table):
 期間下市或資料不足的公司標為 **無法判定**，不當成失敗。
 """
     )
+    if table is None:   # 沒有本機原始資料：不顯示個股例子
+        st.caption("個股例子用到原始股價與營收，只在本機顯示。")
+        return
     st.caption("正式資料集（上市滿一年、流動性過濾後的母體）還沒建立，這裡先不做「全市場前 5%」排名，"
                "下面的例子改用「報酬遠高於同期 0050」示意條件 1。")
     ex_a, ex_b, ex_c = dp.pick_examples(table)
@@ -262,11 +268,18 @@ def main():
     st.title("Multibagger Scout｜資料管線 Demo")
     st.caption(f"資料：{dp.SOURCE_LABEL}　｜　{dp.DATA_ATTRIBUTION}")
     missing = dp.missing_cache()
-    if missing:
-        st.error("cache/ 缺少 Demo 需要的資料：" + "、".join(missing) + "\n\n"
-                 "請先執行 `python verify_data.py`，再補抓 0050（2 次 API）：\n\n"
-                 f"`{dp.FETCH_BENCHMARK_CMD}`")
-        st.stop()
+    if missing:   # 沒有本機原始資料：只顯示分頁①說明與分頁④
+        st.info("本機沒有原始資料，只顯示「我們要找什麼樣的股票」說明與「個股分析」。"
+                "時光機、總表與個股例子需要原始資料：請先執行 `python verify_data.py`，再補抓 0050（2 次 API）："
+                f"`{dp.FETCH_BENCHMARK_CMD}`")
+        tab1, tab4 = st.tabs(["① 我們要找什麼樣的股票", "④ 個股分析"])
+        with tab1:
+            section_target(None)
+        with tab4:
+            analysis_page.section_analysis()
+        st.divider()
+        st.caption(dp.DATA_ATTRIBUTION)
+        return
     table = get_table()
     tab1, tab2, tab3, tab4 = st.tabs(["① 我們要找什麼樣的股票", "② 時光機", "③ 總表", "④ 個股分析"])
     with tab1:

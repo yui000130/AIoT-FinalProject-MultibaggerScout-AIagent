@@ -18,7 +18,7 @@ LLM 部分（2026-11-24，模型 gemini-3.5-flash-lite、temperature 0，DESIGN 
   run_analysis  ：Algorithm 1 第 05～16 行；工具依固定順序執行，最多 12 次工具呼叫
   verify_report ：核對代號、分析日、潛力等級、必要欄位、每個數字（須引用證據且在顯示位數下相等）、日期與年份
   template_report：LLM 三輪未通過或無法使用時由程式產生；t < 2018 時輸出不評分的限制版報告
-  follow_up     ：只用上一份報告的證據回答，同樣核對，最多 3 輪
+  follow_up     ：用上一份報告的證據與固定的方法說明（knowledge/methodology.md，2026-12-01）回答，同樣核對，最多 3 輪
   LLM 回應快取在 cache/llm/；金鑰只從環境變數或 .env 讀取，不印出、不寫入
 
 輸入：股票代號、請求日期；data/dataset.parquet、data/live_features.parquet、models/（train.py）
@@ -53,6 +53,7 @@ HIGH_PCT, MID_PCT = 0.05, 0.20        # 潛力等級切點：當年全市場前 
 K_CASES = 3                           # 成功、失敗案例各取 3 筆（DESIGN 第 6 節）
 RANK_FILL = 0.5                       # kNN 缺值填排名中位數
 MAX_TOOL_CALLS = 12
+HISTORY_YEARS = 5                     # 追問工具 feature_history：最近 5 個特徵年
 MAX_REWRITE = 3
 
 LLM_MODEL = "gemini-3.5-flash-lite"   # 固定版本（DESIGN 第 6 節 LLM 設定），temperature = 0
@@ -167,6 +168,52 @@ def get_features(stock_id, year, log):
                       "evidence_id": log.add(stock_id, t.date(), ACCRUAL, acc, "比率", acc_src)}
     return {"ok": True, "stock_id": stock_id, "name": row["名稱"], "industry": row["產業"], "year": year,
             "as_of": t.date(), "features": feats, "missing_count": int(row["缺值數"])}
+
+
+def compare_industry(stock_id, year, log):
+    """同產業比較：分析當年（特徵年 year）同產業評分樣本各特徵的中位數，與本股在同業的名次（由高到低）。
+    只用當年特徵日的特徵（DESIGN 5.5），不用標記與報酬。"""
+    t = dp.feature_date(year)
+    df = all_features()
+    me = df[(df["代號"] == stock_id) & (df["特徵年"] == year)]
+    if me.empty:
+        return {"ok": False, "reason": f"{stock_id} 不在 {year} 年的評分樣本中"}
+    ind = me["產業"].iloc[0]
+    g = df[(df["特徵年"] == year) & (df["產業"] == ind)]
+    src = f"{year} 年評分樣本中產業為「{ind}」的公司（同特徵日 {t.date()}）"
+    out = {"ok": True, "industry": ind, "n": len(g),
+           "n_evidence_id": log.add(stock_id, t.date(), "同產業家數", len(g), "家", src), "features": {}}
+    for k in NUMERIC:
+        v = me[k].iloc[0]
+        col = g[k].dropna()
+        med = float(col.median()) if len(col) else None
+        rank = int((col > v).sum()) + 1 if pd.notna(v) and len(col) else None
+        out["features"][k] = {
+            "median": med, "rank": rank, "n_valid": len(col),
+            "median_evidence_id": log.add(stock_id, t.date(), f"同業中位數：{k}", med, unit_of(k), src),
+            "rank_evidence_id": log.add(stock_id, t.date(), f"同業名次（由高到低）：{k}", rank, "名",
+                                        f"{src}；有值的 {len(col)} 家依 {k} 由高到低排序"),
+        }
+    return out
+
+
+def feature_history(stock_id, year, log, n_years=HISTORY_YEARS):
+    """歷年趨勢：本股最近 n_years 個特徵年（≤ 分析年）的 10 項特徵；每年都只用當年特徵日以前的資料。"""
+    df = all_features()
+    h = df[(df["代號"] == stock_id) & (df["特徵年"] <= year)].sort_values("特徵年").tail(n_years)
+    if h.empty:
+        return {"ok": False, "reason": f"{stock_id} 在 {year} 年以前沒有評分樣本"}
+    out = {"ok": True, "years": [int(y) for y in h["特徵年"]], "rows": []}
+    for _, r in h.iterrows():
+        y = int(r["特徵年"])
+        ty = dp.feature_date(y)
+        src = (f"特徵年 {y}（特徵日 {ty.date()}）：財務特徵取 {y - 1} 年度年報與月營收，"
+               f"過去 12 個月含息報酬為 {y - 1}-04～{y}-04")
+        out["rows"].append({"year": y, "as_of": str(ty.date()), "features": {
+            k: {"value": None if pd.isna(r[k]) else float(r[k]),
+                "evidence_id": log.add(stock_id, ty.date(), f"特徵年 {y}（{y - 1} 年度財報）{k}",
+                                       None if pd.isna(r[k]) else float(r[k]), unit_of(k), src)} for k in NUMERIC}})
+    return out
 
 
 def model_info(year):
@@ -656,9 +703,20 @@ TOOLS = {   # DESIGN 3.1 的白名單（verify_report 與 follow_up 由程式執
     "check_rules": "盈餘品質與估值兩條領域規則",
 }
 REQUIRED_TOOLS = list(TOOLS)   # 分析新股票時 Algorithm 1 一定執行的工具（依此順序）
+FOLLOW_TOOLS = {   # 追問時才由 Planner 選用的查詢工具（2026-12-01 加入，DESIGN 3.1）
+    "compare_industry": "同產業比較：分析當年同產業各特徵的中位數，以及本股在同業中的名次",
+    "feature_history": "歷年趨勢：本股最近 5 個特徵年（到分析年為止）的 10 項特徵",
+    "company_news": "公司近況：證交所重大訊息（LLM 整理並核對原文）＋媒體標題（只列連結）；只用於最新一年的分析日",
+}
+TOOLS.update(FOLLOW_TOOLS)
+# Planner 沒選到時的關鍵字規則（程式判斷，與 LLM 的選擇取聯集）
+FOLLOW_KEYWORDS = {"compare_industry": ("同業", "同產業", "同行", "產業比", "跟產業", "和產業", "產業中位", "產業平均"),
+                   "feature_history": ("歷年", "過去幾年", "這幾年", "近幾年", "變化", "以前", "往年", "逐年"),
+                   "company_news": ("新聞", "消息", "近況", "重大訊息", "公告", "產業趨勢", "展望", "前景")}
 
 SYSTEM_PLANNER = """你是台股個股分析系統的 Planner，只做兩件事：判斷意圖、從工具白名單中選工具。不回答問題、不產生任何數字。
 意圖只有三種：analyze（分析一檔新的股票）、follow_up（針對上一份報告追問）、clarify（缺少股票或看不懂，需要請使用者補充）。
+follow_up 時，如果問題需要報告以外的資料，可以選 compare_industry（和同產業比較）、feature_history（這檔過去幾年的特徵變化）或 company_news（公司最近的公告與新聞、近況、展望）；不需要就給空清單。
 只輸出 JSON：{"intent": "analyze|follow_up|clarify", "tools": ["工具名稱"], "reason": "一句話"}"""
 
 
@@ -708,6 +766,9 @@ def plan(query, session):
         intent = "analyze" if sid else "clarify"
     if intent == "analyze" and not sid:
         intent = "follow_up" if session and not cands else "clarify"
+    if intent == "follow_up":                       # 追問工具：LLM 的選擇與關鍵字規則取聯集
+        tools = [x for x in tools if x in FOLLOW_TOOLS]
+        tools += [k for k, words in FOLLOW_KEYWORDS.items() if k not in tools and any(w in query for w in words)]
     return {"intent": intent, "tools": tools[:MAX_TOOL_CALLS], "source": source}
 
 
@@ -753,16 +814,150 @@ def run_analysis(stock_id, year, rep=0, use_llm=True):
     return result
 
 
-SYSTEM_FOLLOW = """你是台股研究助理，只能根據「證據包」與「上一份報告」回答使用者的追問。
-不可自行計算或補充數字；數字逐字取自證據的 display 欄位並標註來源，例如「35.4% [E004]」。
-證據不足時明說「目前的證據無法回答」，並說明缺什麼。不可談論分析日之後的事。
+METHOD_DOC = dp.BASE / "knowledge" / "methodology.md"
+FOLLOW_PROMPT_VERSION = "2026-12-01 v3"   # v2：加入方法說明；v3：白話、短答、術語對照（數字核對不變）
+
+
+@lru_cache(maxsize=None)
+def methodology():
+    """追問用的方法說明（固定文件；開頭的寫作規則不交給 LLM）。"""
+    md = METHOD_DOC.read_text(encoding="utf-8")
+    return "## " + md.split("\n## ", 1)[1]
+
+
+SYSTEM_FOLLOW = """你是台股研究助理，對象是一般投資人，不是研究人員。根據「證據包」、「上一份報告」與「方法說明」回答追問。
+
+寫法（最重要）：
+- 第一句直接回答問題（一句白話結論），接著用 3～4 個條列說明理由，每點一句、不超過 40 字。整體不超過 200 字。
+- 使用者說「簡單一點」「看不懂」時：只用 2～3 句話、不超過 100 字，最多 1 個數字。
+- 每點最多 1～2 個關鍵數字；不要把所有數字都列出來，挑最能說明的。
+- 不要寫 SHAP 數值、log-odds、證據編號以外的代號；不要寫「模型分數為 0.xxx」，改說名次（例如「全市場第 3 名」）。
+- 術語換成白話：
+  帳面/市值高 → 股價相對公司淨值便宜；帳面/市值低 → 股價相對淨值貴
+  本益比高 → 股價相對獲利貴；ROE → 用股東的錢賺錢的能力；毛利率 → 每賺一塊營收留下多少毛利
+  FCF 殖利率 → 公司真正賺到的現金相對市值的比例；負債比 → 借錢的比例
+  SHAP 推高／拉低 → 模型最看重、讓它排名往前／往後的因素
+- 「模型看重某因素」不代表該數值高或低、便宜或貴（例如帳面/市值很低也可能讓排名往前）。
+  描述高低、貴或便宜時，只能依照「特徵水準（程式判斷）」或領域規則、同業比較的結果，不可從 SHAP 方向推論。
+  第 90 百分位門檻 → 比九成的公司都高（只能用在「觸發領域規則」時）；潛力等級「高」→ 當年全市場排名前 5%
+- 不要自己估算「幾成」「大部分」這類比例。同業比較直接寫名次（例如「同業 240 家中第 43 名」，數字照證據並標註），
+  或只寫「比同業中位數高／低」。
+- 使用者說「看好」時，不要糾正用詞，直接說明「模型把它排在前面的原因」，最後一句提醒這只是排序、不是買賣建議。
+- 回答格式範例（條列用「- 」開頭，每點先寫白話重點，再補一個數字）：
+  模型把 A 公司排在全市場前段，主要因為它賺錢能力強、營收成長快，但股價已經偏貴。[E024]
+  - 賺錢能力強：ROE 比同業中位數高很多。[E005, E055]
+  - 成長快：去年營收成長明顯高於同業。[E007, E059]
+  - 要注意：本益比比九成的公司都高，觸發「估值過高」提醒。[E004, E045]
+  這只是模型的排序結果，不是買賣建議。
+
+數字與來源：
+- 關於這檔股票的數字：不可自行計算或補充；數字逐字取自證據的 display 欄位，並在該句句末標註來源，例如「ROE 15.4%，比同業高很多 [E005, E055]」。
+  同一句有多個數字時，把編號合併放在句末一次。
+- 證據包的「追加查詢」是為這次追問另外算的資料（同產業比較、歷年趨勢），數字同樣要逐字取自 display 並標註來源。
+- 關於系統怎麼運作、為什麼這樣設計（門檻怎麼算、模型怎麼訓練、距離是什麼、有哪些限制）：根據「方法說明」解釋。
+  方法說明裡的數字照原文寫法（中文數字照寫中文數字），不要改寫成其他數字，也不要加上方法說明沒有的數字或年份。
+- 方法說明與證據都沒有的內容，明說「目前的資料無法回答」，並說明缺什麼。不可談論分析日之後的事，不預測股價、不給買賣建議。
 只輸出 JSON：{"answer": "回答", "evidence_ids": ["E001"], "enough_evidence": true}"""
 
 
-def follow_up(question, session, rep=0):
-    """追問：只用上一份報告的證據回答；同樣核對數字，最多 3 輪，失敗時回覆限制說明。"""
+def run_follow_tools(session, tools):
+    """追問時執行 Planner 選的查詢工具，把新證據接在原證據後面（編號延續），並更新 session 的證據包與核對 ctx。
+    同一份報告每個工具只執行一次；總工具呼叫數不超過 MAX_TOOL_CALLS。"""
+    done = session.setdefault("follow_tools", [])
+    todo = [x for x in tools if x in FOLLOW_TOOLS and x not in done]
+    if not todo:
+        return []
+    sid, ctx = session["stock_id"], session["ctx"]
+    year = int(ctx["as_of"][:4])
+    log = EvidenceLog()
+    log.items = session["evidence"]                  # 同一個清單：新證據直接附加，編號延續
+    extra = session["bundle"].setdefault("追加查詢", {})
+    ran = []
+    for name in todo:
+        if session["tool_calls"] + 1 > MAX_TOOL_CALLS:
+            break
+        n0 = len(log.items)
+        if name == "compare_industry":
+            r = compare_industry(sid, year, log)
+            new = log.items[n0:]
+            extra["同產業比較"] = ({"說明": r["reason"]} if not r["ok"] else
+                                  {"產業": r["industry"], "證據": new,
+                                   "說明": "同業名次由高到低；名次 1 代表該項數值在同業最高"})
+        else:
+            r = feature_history(sid, year, log)
+            new = log.items[n0:]
+            extra["歷年趨勢"] = ({"說明": r["reason"]} if not r["ok"] else
+                                {"特徵年": r["years"], "證據": new,
+                                 "說明": "特徵年 y 的財務特徵來自 y − 1 年度財報（四月底特徵日可得）；"
+                                         "描述時請說「某年度財報」或「特徵年」，不要把特徵年當成財報年度"})
+            if r["ok"]:
+                ctx["years"] |= set(r["years"]) | {y - 1 for y in r["years"]}
+        for e in new:
+            e["display"] = fmt(e["value"], e["unit"], e["field"])
+            ctx["evidence"][e["evidence_id"]] = e
+            ctx["dates"].add(str(e["as_of"]))
+        session["tool_calls"] += 1
+        done.append(name)
+        ran.append(name)
+    return ran
+
+
+LEVEL_MEANING = {   # 白話解讀（追問用）；偏高／偏低各自的意思
+    "帳面/市值": ("股價相對淨值便宜", "股價相對淨值貴"),
+    "本益比": ("股價相對獲利貴", "股價相對獲利便宜"),
+    "FCF 殖利率": ("真正賺到的現金相對市值多", "真正賺到的現金相對市值少"),
+    "負債比": ("借錢比例高", "借錢比例低"),
+}
+
+
+def feature_levels(stock_id, year):
+    """各特徵在當年全市場評分樣本中的位置（程式判斷，不含數字）：前 20% 偏高、後 20% 偏低、其餘中間。
+    只用同一特徵年的特徵排名（year_ranks，與 kNN 相同口徑），不用標記。"""
+    r = year_ranks()
+    row = r[(r["代號"] == stock_id) & (r["特徵年"] == year)]
+    if row.empty:
+        return {}
+    out = {}
+    for k in NUMERIC:
+        v = row[k].iloc[0]
+        if pd.isna(v):
+            out[k] = "缺值"
+            continue
+        hi, lo = LEVEL_MEANING.get(k, ("數值高", "數值低"))
+        out[k] = (f"偏高（全市場前 20%）：{hi}" if v >= 0.8 else
+                  f"偏低（全市場後 20%）：{lo}" if v <= 0.2 else "中間")
+    return out
+
+
+def company_news_answer(question, session, rep=0):
+    """追問工具 company_news。外部資料是「今天」的資訊，只在分析日為最新一年時使用（DESIGN 5.5）。"""
+    import news                                      # 延遲匯入（news.py 會呼叫本模組的 llm_call）
+    year = int(session["ctx"]["as_of"][:4])
+    if year != LAST_YEAR:
+        return {"status": "limited", "tools_ran": [], "attempts": [],
+                "answer": f"這份報告的分析日是 {session['ctx']['as_of']}，公司近況與新聞是今天的資訊，"
+                          "用在過去的分析日等於偷看未來，所以不提供。請把分析日切到最新一年再問。"}
+    if session["tool_calls"] + 1 > MAX_TOOL_CALLS:
+        return {"status": "limited", "tools_ran": [], "attempts": [], "answer": "已達每份報告的工具呼叫上限。"}
+    web = session.setdefault("web_items", {})
+    out = news.company_news(question, session["stock_id"], session["name"], start=len(web) + 1, rep=rep)
+    web.update(out["wmap"])
+    session["tool_calls"] += 1
+    return {"status": out["status"], "answer": out["answer"], "attempts": out["attempts"],
+            "tools_ran": ["company_news"], "external": True, "media": out["media"],
+            "official": list(out["wmap"].values())}
+
+
+def follow_up(question, session, rep=0, tools=()):
+    """追問：用上一份報告的證據、固定的方法說明，以及 Planner 選的查詢工具（同產業比較、歷年趨勢）回答；
+    同樣核對數字，最多 3 輪，失敗時回覆限制說明。
+    company_news（外部資料）另走 news.company_news：數字回原文核對，媒體標題只列連結。"""
+    if "company_news" in tools:
+        return company_news_answer(question, session, rep=rep)
+    ran = run_follow_tools(session, tools)
     ctx, errors, attempts = session["ctx"], [], []
-    base = {"證據包": session["bundle"], "上一份報告": session["report"], "追問": question}
+    base = {"證據包": session["bundle"], "上一份報告": session["report"], "方法說明": methodology(),
+            "特徵水準（程式判斷）": feature_levels(session["stock_id"], int(ctx["as_of"][:4])), "追問": question}
     for attempt in range(1, MAX_REWRITE + 1):
         prompt = json.dumps(base, ensure_ascii=False, default=str)
         if errors:
@@ -775,13 +970,13 @@ def follow_up(question, session, rep=0):
             ans, errors = None, ["回應不是合法 JSON"]
         except LLMError as e:
             return {"status": "limited", "answer": f"目前無法使用 LLM（{e}），請參考上方報告與證據表。",
-                    "attempts": attempts}
+                    "attempts": attempts, "tools_ran": ran}
         attempts.append({"attempt": attempt, "errors": errors})
         if not errors:
             return {"status": "ok", "answer": ans["answer"], "evidence_ids": ans.get("evidence_ids") or [],
-                    "attempts": attempts}
+                    "attempts": attempts, "tools_ran": ran}
     return {"status": "limited", "answer": "這個問題無法用目前的證據可靠回答（回答三次都未通過數字核對）。",
-            "attempts": attempts}
+            "attempts": attempts, "tools_ran": ran}
 
 
 def analyze(query, request_date=None, session=None, rep=0):
@@ -793,7 +988,7 @@ def analyze(query, request_date=None, session=None, rep=0):
                "請輸入要分析的股票代號或名稱（例如 2330 或 台積電），可加上日期（例如 2024-05-01）。")
         return {"status": "clarify", "message": msg, "plan": p}
     if p["intent"] == "follow_up":
-        out = follow_up(query, session, rep=rep)
+        out = follow_up(query, session, rep=rep, tools=p["tools"])
         out["plan"] = p
         return out
     sid, qdate, _ = parse_query(query)
@@ -836,6 +1031,36 @@ def self_check():
            dict(rep, rules=rep["rules"][:1])]
     assert not verify_report(rep, ctx) and all(verify_report(b, ctx) for b in bad)
     print("模板報告通過核對；5 種竄改（名次、等級、未來年份、未引用數字、缺規則）都被抓到")
+    # 4. 方法說明（追問用）本身不含會被核對器擋下的數字，LLM 照原文引用時不會誤判
+    empty = {"evidence": {}, "dates": set(), "years": set(), "stock_ids": set()}
+    errs = check_text(methodology(), [], empty)
+    assert not errs, f"knowledge/methodology.md 含未核對的數字：{errs}"
+    print("方法說明通過數字核對（只用規格常數與中文數字）")
+    # 5. 追問工具：同產業中位數與手算一致；歷年趨勢不超過分析年；新證據編號延續且可被核對
+    df = all_features()
+    for sid, year in (("2330", 2026), ("2317", 2019), ("1101", 2015)):
+        s = run_analysis(sid, year, use_llm=False)
+        n0 = len(s["evidence"])
+        ran = run_follow_tools(s, list(FOLLOW_TOOLS))
+        assert ran == list(FOLLOW_TOOLS) and s["tool_calls"] <= MAX_TOOL_CALLS
+        ids = [e["evidence_id"] for e in s["evidence"]]
+        assert len(ids) == len(set(ids)) and len(ids) > n0
+        ind = s["features"]["industry"]
+        g = df[(df["特徵年"] == year) & (df["產業"] == ind)]
+        for e in s["evidence"][n0:]:
+            if e["field"] == "同業中位數：ROE":
+                assert np.isclose(e["value"], g["ROE"].median())
+            if e["field"].startswith("特徵年") and e["field"].endswith("ROE"):
+                assert int(e["field"][4:8]) <= year
+        ext = s["bundle"]["追加查詢"]["同產業比較"]["證據"][1]   # 第一項特徵的同業中位數
+        assert not check_text(f"同業中位數 {ext['display']} [{ext['evidence_id']}]", [], s["ctx"])
+        assert run_follow_tools(s, list(FOLLOW_TOOLS)) == []   # 同一份報告不重複執行
+    print("追問工具：3 檔同產業中位數與手算一致、歷年趨勢不超過分析年、新證據可被核對、不重複執行")
+    # 6. 外部資料只用於最新一年：過去的分析日一律拒絕（不連網）
+    old = run_analysis("2317", 2019, use_llm=False)
+    r = company_news_answer("最近有什麼新聞", old)
+    assert r["status"] == "limited" and not r["tools_ran"] and "web_items" not in old
+    print("company_news：過去的分析日不使用今天的新聞（避免前視）")
 
 
 if __name__ == "__main__":

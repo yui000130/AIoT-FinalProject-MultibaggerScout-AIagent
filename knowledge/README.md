@@ -11,6 +11,7 @@
 | `lit_foreign_ownership.md` | 文獻筆記：Huang & Shiu (2009) 外資持股與報酬（列 Future Work） | — |
 | `rule_overvaluation.md` | 規則二：估值過高（帳面／市值極低或本益比極高），Lakonishok et al. (1994) | `rules.check_overvaluation` |
 | `lit_yartseva.md` | 文獻筆記：Yartseva (2025) 美股十倍股的驅動因子，E1「Yartseva 啟發規則」的依據（DESIGN 11.5） | `evaluate.py` |
+| `methodology.md` | 方法說明：多倍股定義、時間一致性、訓練切分、分數與等級、特徵、SHAP、kNN 距離、規則門檻、樣本、數字核對與限制（整理自 DESIGN；追問時交給 LLM）。只用規格常數與中文數字，`python agent.py` 會驗證 | `agent.follow_up` |
 
 門檻只用各輪訓練特徵年的特徵分布計算（不看標記），結果見 `results/rule_thresholds.csv`（執行 `python rules.py` 產生）。
 
