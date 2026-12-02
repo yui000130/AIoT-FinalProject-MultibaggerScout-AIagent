@@ -526,6 +526,8 @@ def chat_section(sid, year, res):
         select(out["stock_id"], y)
         st.rerun()
     history.append(("user", q))
+    if out.get("answer"):                     # 對話紀錄交給下一輪追問（agent.follow_up 讀 session["chat_history"]）
+        res.setdefault("chat_history", []).extend([("user", q), ("assistant", out["answer"])])
     if out.get("status") == "clarify":
         history.append(("assistant", out["message"]))
     elif out.get("external"):

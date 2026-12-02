@@ -488,6 +488,15 @@ def _matches(token, sign, unit, ev):
     return False
 
 
+def clean_citations(text):
+    """方括號只保留證據編號：「[E008, E009, 比較對象的特點]」→「[E008, E009]」，「[說明]」→ 刪除。
+    追問與線上版在核對前先清理（LLM 偶爾把說明文字塞進方括號）；不改報告（E4 不受影響）。"""
+    def fix(m):
+        ids = re.findall(r"[EW]\d{3}", m.group(1))
+        return f" [{', '.join(ids)}]" if ids else ""
+    return re.sub(r"[ \t]*\[([^\[\]]{1,120})\]", fix, str(text))
+
+
 def check_text(text, cited, ctx):
     """核對一段文字：日期、年份、代號、數字都必須對應到證據；回傳錯誤清單。"""
     errs = []
@@ -777,9 +786,13 @@ def plan(query, session):
         intent = "analyze" if sid else "clarify"
     if intent == "analyze" and not sid:
         intent = "follow_up" if session and not cands else "clarify"
+    if intent == "clarify" and session and not cands:   # 已經在分析某檔時，寒暄或沒頭沒尾的話當成對話，不要求重新輸入股票
+        intent = "follow_up"
     if intent == "follow_up":                       # 追問工具：LLM 的選擇與關鍵字規則取聯集
-        tools = [x for x in tools if x in FOLLOW_TOOLS]
-        tools += [k for k, words in FOLLOW_KEYWORDS.items() if k not in tools and any(w in query for w in words)]
+        hit = {k for k, words in FOLLOW_KEYWORDS.items() if any(w in query for w in words)}
+        # 外部資料（公司介紹、新聞）要問題真的提到才查，避免「詳細一點」被誤判成查公司資料
+        tools = [x for x in tools if x in FOLLOW_TOOLS and (x not in ("company_news", "company_profile") or x in hit)]
+        tools += [k for k in FOLLOW_KEYWORDS if k in hit and k not in tools]
     return {"intent": intent, "tools": tools[:MAX_TOOL_CALLS], "source": source}
 
 
@@ -826,7 +839,7 @@ def run_analysis(stock_id, year, rep=0, use_llm=True):
 
 
 METHOD_DOC = dp.BASE / "knowledge" / "methodology.md"
-FOLLOW_PROMPT_VERSION = "2026-12-01 v3"   # v2：加入方法說明；v3：白話、短答、術語對照（數字核對不變）
+FOLLOW_PROMPT_VERSION = "2026-12-02 v4"   # v2：方法說明；v3：白話短答；v4：對話式（帶對話紀錄、不重複、白話特點）
 
 
 @lru_cache(maxsize=None)
@@ -836,31 +849,23 @@ def methodology():
     return "## " + md.split("\n## ", 1)[1]
 
 
-SYSTEM_FOLLOW = """你是台股研究助理，對象是一般投資人，不是研究人員。根據「證據包」、「上一份報告」與「方法說明」回答追問。
+SYSTEM_FOLLOW = """你是台股研究助理，正在和一般投資人「對話」。根據「證據包」、「上一份報告」、「方法說明」與「之前的對話」回答「這一句」。
 
-寫法（最重要）：
-- 第一句直接回答問題（一句白話結論），接著用 3～4 個條列說明理由，每點一句、不超過 40 字。整體不超過 200 字。
-- 使用者說「簡單一點」「看不懂」時：只用 2～3 句話、不超過 100 字，最多 1 個數字。
-- 每點最多 1～2 個關鍵數字；不要把所有數字都列出來，挑最能說明的。
-- 不要寫 SHAP 數值、log-odds、證據編號以外的代號；不要寫「模型分數為 0.xxx」，改說名次（例如「全市場第 3 名」）。
-- 術語換成白話：
-  帳面/市值高 → 股價相對公司淨值便宜；帳面/市值低 → 股價相對淨值貴
-  本益比高 → 股價相對獲利貴；ROE → 用股東的錢賺錢的能力；毛利率 → 每賺一塊營收留下多少毛利
-  FCF 殖利率 → 公司真正賺到的現金相對市值的比例；負債比 → 借錢的比例
-  SHAP 推高／拉低 → 模型最看重、讓它排名往前／往後的因素
-- 「模型看重某因素」不代表該數值高或低、便宜或貴（例如帳面/市值很低也可能讓排名往前）。
-  描述高低、貴或便宜時，只能依照「特徵水準（程式判斷）」或領域規則、同業比較的結果，不可從 SHAP 方向推論。
-  第 90 百分位門檻 → 比九成的公司都高（只能用在「觸發領域規則」時）；潛力等級「高」→ 當年全市場排名前 5%
-- 證據包沒有「追加查詢 → 同產業比較」時，不可說「同業」「同產業」，改說「全市場」（特徵水準是和全市場比）。
-- 不要自己估算「幾成」「大部分」這類比例。同業比較直接寫名次（例如「同業 240 家中第 43 名」，數字照證據並標註），
-  或只寫「比同業中位數高／低」。
-- 使用者說「看好」時，不要糾正用詞，直接說明「模型把它排在前面的原因」，最後一句提醒這只是排序、不是買賣建議。
-- 回答格式範例（條列用「- 」開頭，每點先寫白話重點，再補一個數字）：
-  模型把 A 公司排在全市場前段，主要因為它賺錢能力強、營收成長快，但股價已經偏貴。[E024]
-  - 賺錢能力強：ROE 比同業中位數高很多。[E005, E055]
-  - 成長快：去年營收成長明顯高於同業。[E007, E059]
-  - 要注意：本益比比九成的公司都高，觸發「估值過高」提醒。[E004, E045]
-  這只是模型的排序結果，不是買賣建議。
+對話方式（最重要）：
+- 直接回應這一句話。看「之前的對話」理解「它」「那」「為什麼」「再詳細一點」指的是什麼，接著上一輪往下說，不要重講已經說過的內容。
+- 不要每次都重複名次、等級、分數；只有第一次介紹、被問到、或比較時才提。
+- 寒暄或道謝：一兩句自然回應，再提示可以問什麼（為什麼排前面、有什麼風險、跟同業比、這幾年的變化、它是做什麼的），不需要數字。
+- 一般回答 2～5 句或 2～4 個條列，每點最多 1～2 個關鍵數字（挑最能說明的，不要全部列出）；要「詳細一點」時可以到 6 個條列、約 350 字；
+  說「簡單一點」「看不懂」時 2 句以內、最多 1 個數字。
+- 不要寫 SHAP 的數值（例如 +1.30）或 log-odds；不要寫「模型分數為 0.xxx」，改說名次（例如「全市場第 3 名」）。
+- 只有談到買賣、漲跌、值不值得時，才在最後提醒「模型只做排序，不預測股價、不是買賣建議」；使用者說「看好」時不要糾正用詞。
+- 術語換成白話：ROE → 用股東的錢賺錢的能力；毛利率 → 每賺一塊營收留下多少毛利；FCF 殖利率 → 真正賺到的現金相對市值的比例；
+  SHAP 推高／拉低 → 模型最看重、讓排名往前／往後的因素；第 90 百分位門檻 → 比九成的公司都高（只能用在「觸發領域規則」時）；潛力等級「高」→ 當年全市場前 5%。
+- 「模型看重某因素」不代表該數值高或低、便宜或貴。描述高低、貴或便宜時，只能照「這檔的明顯特點」的白話句子、領域規則或同業比較結果說，
+  不可從 SHAP 方向推論，也不要自己把「帳面/市值」換算成貴或便宜。
+- 證據包沒有「追加查詢 → 同產業比較」時，不可說「同業」「同產業」，改說「全市場」。
+- 不要自己估算「幾成」「大部分」這類比例；同業比較直接寫名次（數字照證據並標註）或「比同業中位數高／低」。
+- 模型分數不是機率，不可拿來和基準率比較。
 
 數字與來源：
 - 關於這檔股票的數字：不可自行計算或補充；數字逐字取自證據的 display 欄位，並在該句句末標註來源，例如「ROE 15.4%，比同業高很多 [E005, E055]」。
@@ -914,11 +919,17 @@ def run_follow_tools(session, tools):
     return ran
 
 
-LEVEL_MEANING = {   # 白話解讀（追問用）；偏高／偏低各自的意思
+LEVEL_MEANING = {   # 白話解讀（追問用）：（偏高時的意思, 偏低時的意思）。直接給白話句子，避免 LLM 把「帳面/市值偏低」說反
+    "市值（億元）": ("公司規模大", "公司規模小"),
+    "FCF 殖利率": ("真正賺到的現金相對市值多", "真正賺到的現金相對市值少"),
     "帳面/市值": ("股價相對淨值便宜", "股價相對淨值貴"),
     "本益比": ("股價相對獲利貴", "股價相對獲利便宜"),
-    "FCF 殖利率": ("真正賺到的現金相對市值多", "真正賺到的現金相對市值少"),
+    "ROE": ("用股東的錢賺錢的能力強", "用股東的錢賺錢的能力弱"),
+    "毛利率": ("毛利率高（每賺一塊營收留下的毛利多）", "毛利率低"),
+    "年營收成長率": ("去年營收成長快", "去年營收成長慢或衰退"),
+    "營業現金流/淨利": ("獲利轉成現金的比例高", "獲利轉成現金的比例低"),
     "負債比": ("借錢比例高", "借錢比例低"),
+    "過去 12 個月含息報酬": ("過去一年股價漲得多", "過去一年股價表現差"),
 }
 
 
@@ -938,6 +949,16 @@ def feature_levels(stock_id, year):
         hi, lo = LEVEL_MEANING.get(k, ("數值高", "數值低"))
         out[k] = (f"偏高（全市場前 20%）：{hi}" if v >= 0.8 else
                   f"偏低（全市場後 20%）：{lo}" if v <= 0.2 else "中間")
+    return out
+
+
+def plain_positions(levels):
+    """feature_levels → 只留明顯偏高或偏低的白話句子，例如「股價相對淨值貴（全市場最極端的 20%）」。
+    交給 LLM 時用這個，不給「帳面/市值 偏低」這種容易說反方向的字面。"""
+    out = []
+    for k, v in levels.items():
+        if v.startswith("偏高") or v.startswith("偏低"):
+            out.append(f"{v.split('：', 1)[1]}（{k}在全市場{'前' if v.startswith('偏高') else '後'} 20%）")
     return out
 
 
@@ -977,13 +998,18 @@ def follow_up(question, session, rep=0, tools=()):
     ran = run_follow_tools(session, tools)
     ctx, errors, attempts = session["ctx"], [], []
     base = {"證據包": session["bundle"], "上一份報告": session["report"], "方法說明": methodology(),
-            "特徵水準（程式判斷）": feature_levels(session["stock_id"], int(ctx["as_of"][:4])), "追問": question}
+            "這檔的明顯特點（程式判斷，白話）": plain_positions(feature_levels(session["stock_id"], int(ctx["as_of"][:4]))),
+            "之前的對話": [{"角色": "使用者" if r == "user" else "助理", "內容": str(m)[:400]}
+                       for r, m in session.get("chat_history", [])[-6:]],
+            "這一句": question}
     for attempt in range(1, MAX_REWRITE + 1):
         prompt = json.dumps(base, ensure_ascii=False, default=str)
         if errors:
             prompt += "\n\n上一版回答核對未通過，請修正：\n" + "\n".join(f"- {e}" for e in errors[:30])
         try:
             ans = llm_call(SYSTEM_FOLLOW, prompt, rep=rep, lenient=True)
+            if isinstance(ans, dict) and ans.get("answer"):
+                ans["answer"] = clean_citations(ans["answer"])
             errors = check_text(str(ans.get("answer", "")), ans.get("evidence_ids") or [], ctx) \
                 if isinstance(ans, dict) and ans.get("answer") else ["沒有回答"]
         except ValueError:

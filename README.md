@@ -1,5 +1,10 @@
 # Multibagger Scout（台股潛力股偵察員）
 
+## 🌐 線上試用：https://multibagger-scout.streamlit.app
+
+> 不用安裝，打開就能用：高潛力股清單、AI 個股分析（多倍股雷達、AI 報告與對話）、回測成果、當日重要事件、方法說明。
+> 線上是公開精簡版，不含財報與股價的實際數值（FinMind 授權）；完整版（K 線、財報數字）需在本機執行，見 [USAGE.md](USAGE.md)。
+
 **Multibagger Scout: A Point-in-Time AI Agent for Identifying Potential High-Return Stocks in Taiwan**
 
 使用者輸入一家台灣上市公司，Agent 只使用「當時已公告」的公開資料，判斷它未來 5 年是否具備「暴漲股」特徵，並用歷史相似案例與財報證據說明理由。

@@ -217,7 +217,7 @@ def public_chat(sid, row, rep):
         st.chat_message("user").write(q)
         with st.spinner("AI 思考中…"):
             try:
-                out = pa.ask(q, row, sess, history=[m for _, m in hist])
+                out = pa.ask(q, row, sess, history=hist)
             except agent.LLMError as e:
                 out = {"status": "limited", "answer": str(e)}
     msg = out["answer"]
