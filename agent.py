@@ -20,6 +20,7 @@ LLM 部分（2026-11-24，模型 gemini-3.5-flash-lite、temperature 0，DESIGN 
   template_report：LLM 三輪未通過或無法使用時由程式產生；t < 2018 時輸出不評分的限制版報告
   follow_up     ：用上一份報告的證據與固定的方法說明（knowledge/methodology.md，2026-12-01）回答，同樣核對，最多 3 輪
   LLM 回應快取在 cache/llm/；金鑰只從環境變數或 .env 讀取，不印出、不寫入
+  （線上精簡版的訪客可輸入自己的金鑰：set_session_key，只存在該次執行的記憶體）
 
 輸入：股票代號、請求日期；data/dataset.parquet、data/live_features.parquet、models/（train.py）
 輸出：各工具回傳 dict；EvidenceLog 收集 evidence_id、stock_id、as_of、field、value、unit、source
@@ -33,6 +34,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
@@ -348,14 +350,26 @@ def check_rules(stock_id, year, log, features=None):
 
 # ───────────── LLM 呼叫（Gemini REST，快取） ─────────────
 LLM_GUARD = None   # 呼叫 Gemini API 前執行的檢查（public_app.py 設定每日上限）；預設不啟用，E4 與本機行為不變
+_SESSION = threading.local()   # 線上版訪客自己的金鑰（2026-12-05 使用者要求）；每個執行緒各自一份，不會被其他訪客用到
 
 
 class LLMError(RuntimeError):
     """LLM 無法使用（金鑰錯誤、每日額度用完、連續失敗）；呼叫端改用模板報告或停止。"""
 
 
+def set_session_key(key):
+    """public_app.py 每次執行開頭呼叫：設定（或用 None 清除）這次執行要用的訪客金鑰。只存在記憶體，不印出、不寫入。"""
+    _SESSION.key = (key or "").strip() or None
+
+
+def using_session_key():
+    return getattr(_SESSION, "key", None) is not None
+
+
 def _api_key():
-    """只從環境變數或 .env 讀取金鑰；不印出、不寫入任何檔案或 log。"""
+    """優先用訪客自己的金鑰，否則只從環境變數或 .env 讀取；不印出、不寫入任何檔案或 log。"""
+    if using_session_key():
+        return _SESSION.key
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     env = dp.BASE / ".env"
     if not key and env.exists():

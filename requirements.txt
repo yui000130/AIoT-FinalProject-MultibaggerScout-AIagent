@@ -1,7 +1,9 @@
-requests>=2.28
-pandas>=2.0,<3.0
-matplotlib>=3.8
-streamlit>=1.40
-pyarrow>=14
-lightgbm>=4.0
-scikit-learn>=1.4
+# 版本固定為本機實際執行實驗與測試網站的版本（2026-12-05；Python 3.12.10）
+# 線上部署（Streamlit Community Cloud）會照這裡安裝，才會和本機測過的組合一致
+requests==2.34.2
+pandas==3.1.1
+matplotlib==3.11.2
+streamlit==1.66.1
+pyarrow==26.0.0
+lightgbm==4.7.0
+scikit-learn==1.9.1

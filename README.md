@@ -1,8 +1,8 @@
 # Multibagger Scout（台股潛力股偵察員）
 
-## 🌐 線上試用：https://multibagger-scout.streamlit.app
+## 🌐 線上試用：https://multibagger-scout.streamlit.app（部署中，尚未開放）
 
-> 不用安裝，打開就能用：高潛力股清單、AI 個股分析（多倍股雷達、AI 報告與對話）、回測成果、當日重要事件、方法說明。
+> 不用安裝，打開就能用：高潛力股清單（預設前 10 檔）、AI 個股分析（多倍股雷達、AI 深入報告與對話；可用自己的 Gemini 金鑰不受次數限制）、回測成果、當日重要事件、方法說明。
 > 線上是公開精簡版，不含財報與股價的實際數值（FinMind 授權）；完整版（K 線、財報數字）需在本機執行，見 [USAGE.md](USAGE.md)。
 
 **Multibagger Scout: A Point-in-Time AI Agent for Identifying Potential High-Return Stocks in Taiwan**
@@ -200,15 +200,16 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 
 ### 線上精簡版（可公開部署）
 
-`public_app.py` 只放**不含 FinMind 個股原始數值**的內容：**高潛力股清單**（名次、等級、分數、產業、規模，2018–2020 附事後結果）、**AI 分析**（公開分析包＋官方資料，含多倍股雷達、AI 報告與提問）、回測（`results/` 彙總數字）、當日重要事件（證交所重大訊息＋媒體頭條連結）、方法說明、關於。K 線與財報數值只在本機的 `chat_app.py`。
+`public_app.py` 只放**不含 FinMind 個股原始數值**的內容：**高潛力股清單**（預設前 10 檔，可選高潛力全部或高＋中；名次、等級、模型主要依據、規則提醒、產業、規模，2018–2020 附事後結果）、**AI 分析**（公開分析包＋官方資料，含多倍股雷達、重點摘要、AI 深入報告、接下來可以問與提問）、回測（`results/` 彙總數字）、當日重要事件（證交所重大訊息＋媒體頭條連結）、方法說明、關於。K 線與財報數值只在本機的 `chat_app.py`。
 
 **公開分析包**（`public/public_pack.json`）由 `python export_public.py` 在本機匯出：最新一年每檔的名次、等級、分數、模型看重的因素（推高或拉低）、特徵在全市場偏高或偏低、規則是否觸發、相似案例；不含財報、股價、特徵值與門檻。每年重跑 `build_dataset.py`、`train.py` 後要再匯出一次。
 
 | 安全設計 | 說明 |
 |---|---|
 | 不散布授權資料 | 不讀 `data/`、`models/`；只用 repo 內的彙總結果與官方開放資料 |
-| 限制 AI 用量 | 全站每天最多 200 次真實呼叫 Gemini（讀快取不算，超過改用程式產生的報告）；每位訪客每次瀏覽最多 10 次；提問最多 200 字；當日精選每天最多呼叫一次 |
+| 限制 AI 用量 | 全站每天最多 200 次真實呼叫 Gemini（讀快取不算，超過改用程式產生的報告）；每位訪客每次瀏覽最多 20 次；提問最多 200 字；當日精選每天最多呼叫一次 |
 | 金鑰不進 repo | 只從環境變數讀取；`.env`、`.streamlit/secrets.toml` 都在 `.gitignore` |
+| 訪客自己的金鑰（選用） | 只存在該訪客這次瀏覽的記憶體，不寫入檔案或 log；使用時不計入全站與每次瀏覽上限 |
 | 連結安全 | 媒體連結只接受該媒體自己網域的 http(s)；頁面文字跳脫 HTML |
 | 不洩漏設定 | 訪客模式隱藏開發者選單、不顯示錯誤細節（`.streamlit/config.toml`） |
 
@@ -216,10 +217,12 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 
 1. 本機先試看：`streamlit run public_app.py`
 2. 確認 repo 沒有 `data/`、`models/`、`cache/`、`.env`（`git status` 與 GitHub 網頁各看一次）
-3. 到 [Streamlit Community Cloud](https://share.streamlit.io/) 用 GitHub 登入 → New app → 選本 repo、分支 `main`、主檔案 `public_app.py`
-4. （選用）Advanced settings → Secrets 填入 `GEMINI_API_KEY = "..."`；不填時「當日重要事件」改列原文主旨
-5. 部署後檢查：六個分頁都能開、沒有個股股價或財報數字、看不到開發者選單
+3. 到 [Streamlit Community Cloud](https://share.streamlit.io/) 用 GitHub 登入 → New app → 選本 repo、分支 `main`、主檔案 `public_app.py`；Advanced settings 的 Python 版本選 **3.12**（`requirements.txt` 已固定為本機測過的套件版本）
+4. （建議）Advanced settings → Secrets 填入 `GEMINI_API_KEY = "..."`；不填時「當日重要事件」改列原文主旨，AI 深入報告與提問只有自己貼金鑰的訪客能用
+5. 部署後檢查：六個分頁都能開、沒有個股股價或財報數字、看不到開發者選單；「當日重要事件」與個股的「公司在做什麼」有內容（確認證交所與公開資訊觀測站從雲端主機連得到）
 
+> 線上的 `cache/` 是暫存的：網站休眠喚醒或重新部署後會清空，因此 ① 每日 200 次的計數會重新計算；② 重大訊息只看得到證交所最近一個發言日（不會累積歷史）；③ AI 回應快取要重新建立。作業展示用途可以接受，正式服務需改用外部儲存。
+>
 > 名次、分數等分析結果由 FinMind 資料衍生，正式公開前建議再確認授權（例如詢問老師或查看 FinMind 使用條款）。訪問密碼目前沒有加，需要時可以再加。
 
 計算規則與限制（例如正式資料集建立前不做前 5% 排名、減資與分割的還原、興櫃期間排除、價格異常與 IFRS 口徑改變的處理）見 [DESIGN.md](DESIGN.md) 第 11.3 節。
@@ -228,7 +231,7 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 
 ## 快速開始
 
-1. 安裝 **Python 3.10 以上**
+1. 安裝 **Python 3.11 以上**（建議 3.12；`requirements.txt` 固定的 pandas 3 需要 3.11 以上）
 2. 下載專案並安裝套件：
 
    ```bash

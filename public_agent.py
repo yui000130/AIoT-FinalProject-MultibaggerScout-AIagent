@@ -4,6 +4,8 @@ public_agent.py －線上精簡版的 AI Agent（2026-12-01，使用者同意；
 用途：public_app.py 的「AI 分析」頁。只用「公開分析包」（export_public.py 匯出，不含 FinMind 原始數值）
   與官方資料（公開資訊觀測站公司基本資料、證交所重大訊息）回答：
   - report(row)：AI 報告（一次 LLM 呼叫＋數字核對，最多 3 輪；失敗時用程式產生的模板）
+  - deep_report(row)：AI 深入報告（12-05）：分析（為什麼排前面、風險、和過去多倍股比）＋近況（官方重大訊息），
+    兩段各自核對；suggestions(row)：程式產生的「接下來可以問」
   - ask(question, row, session)：追問。公司在做什麼／近況 → news.company_news（數字回原文比對）；
     其他問題 → 用分析包＋方法說明回答（名次、家數、分數、基準率要引用證據並經 agent.check_text 核對）
   不使用 Planner（工具選擇用關鍵字規則），以節省額度；所有呼叫都經 agent.llm_call，受 agent.LLM_GUARD 的每日上限限制。
@@ -117,7 +119,70 @@ REPORT_Q = ("這是第一次介紹這檔股票，請寫一份簡短報告：第�
             "最後一句提醒這只是模型的排序結果，不是買賣建議。")
 
 
-def _llm_answer(question, row, history=(), others=()):
+def radar_rows(row, meta):
+    """多倍股雷達 ③：這檔在全市場偏高／偏低 vs 過去多倍股的傾向（程式判斷，只有文字，不含數值）。"""
+    rows = []
+    for k, tilt in meta["multibagger"]["tilts"].items():
+        mine = row["levels"].get(k, "缺值")
+        mine_s = "偏高" if mine.startswith("偏高") else ("偏低" if mine.startswith("偏低") else mine)
+        same = "—" if tilt == "差不多" or mine_s not in ("偏高", "偏低") else ("✅ 同方向" if mine_s == tilt else "✖ 反方向")
+        rows.append({"特徵": k, "這檔在全市場": mine_s, "過去多倍股的傾向": tilt, "這檔與多倍股": same})
+    return rows
+
+
+def suggestions(row):
+    """「接下來可以問」：程式依分析包產生（不用 LLM），點了會送到追問。"""
+    _, pack = load_pack()
+    out = ["為什麼它排在前面？"]
+    hit = [r["rule"] for r in row["rules"] if r["triggered"]]
+    out.append(f"「{hit[0]}」是什麼意思？要擔心嗎？" if hit else "有什麼風險要注意？")
+    out.append("它最近有什麼公告？")
+    near = sorted((s for s in pack.values() if s["stock_id"] != row["stock_id"] and len(s["name"]) >= 2),
+                  key=lambda s: abs(s["rank"] - row["rank"]))[:1]
+    if near:
+        out.append(f"跟 {near[0]['name']} 比起來呢？")
+    return out
+
+
+DEEP_Q = ("這是「AI 深入報告」，讀者是一般投資人。依序用下面四個粗體小標寫，每個小標下 1～3 個條列（「- 」開頭，每點一句白話），"
+          "全篇約 300～400 字；小標獨立一行，下一行開始條列；不要寫模型分數與基準率（一般讀者容易誤會成機率）：\n"
+          "**一句話結論**：全市場名次與潛力等級，加上最重要的一個理由。\n"
+          "**為什麼排在前面**：根據「模型最看重的因素」與「這檔的明顯特點」說明；因素只能說讓排名往前或往後，"
+          "數值高低只能照「這檔的明顯特點」的白話句子。\n"
+          "**要注意的風險**：有觸發的領域規則逐條說明它代表什麼；也提明顯偏貴或偏弱的特點；都沒有觸發就直接說。\n"
+          "**和過去的多倍股比**：依「和過去多倍股的比較」說哪些特點同方向、哪些反方向，"
+          "再從相似的過去案例各舉一個成功與失敗的例子，並說明相似不代表會有相同結果。\n"
+          "最後一句（不加小標）：這只是模型的排序結果，不預測股價、不是買賣建議。")
+NEWS_Q = "它最近有什麼重要的公告或近況？"
+
+
+def deep_report(row):
+    """AI 深入報告（2026-12-05 使用者選擇）：兩段各自核對後合併。
+    ① 分析：分析包＋多倍股雷達比較 → LLM（agent.check_text 核對 E 編號數字，最多 3 輪）
+    ② 近況：證交所重大訊息＋公開資訊觀測站 → news.company_news（news.check_web 核對 W 編號的日期與數字，最多 3 輪）
+    ①不能用或未通過時改用程式產生的報告；②失敗時只顯示原因與媒體標題。通常 2 次 LLM 呼叫。"""
+    meta, _ = load_pack()
+    comp = [{"特徵": r["特徵"], "這檔": r["這檔在全市場"], "過去多倍股": r["過去多倍股的傾向"], "比較": r["這檔與多倍股"]}
+            for r in radar_rows(row, meta) if r["這檔與多倍股"] != "—"]
+    extra = {"和過去多倍股的比較（程式判斷；只列有明確方向的特徵）": comp or "沒有明確同方向或反方向的特徵"}
+    note = ""
+    try:
+        a = _llm_answer(DEEP_Q, row, extra=extra, n_ev=3)   # 只給名次、家數、等級；不給分數與基準率
+    except agent.LLMError as e:
+        a, note = {"status": "failed"}, str(e)
+    if a["status"] != "ok":
+        text, ev = template_report(row)
+        a = {"status": "template", "answer": text, "evidence": ev}
+    try:
+        n = news.company_news(NEWS_Q, row["stock_id"], row["name"], want_profile=True, want_news=True)
+    except agent.LLMError as e:
+        n = {"status": "limited", "answer": f"目前無法使用 LLM（{e}）。", "wmap": {}, "media": []}
+    return {"status": a["status"], "answer": a["answer"], "evidence": a["evidence"], "note": note,
+            "news": {"status": n["status"], "answer": n["answer"], "wmap": n.get("wmap", {}),
+                     "media": n.get("media", [])}}
+
+
+def _llm_answer(question, row, history=(), others=(), extra=None, n_ev=5):
     log = agent.EvidenceLog()
     ev, ctx, _ = evidence(row, log)
     comp = []
@@ -129,8 +194,8 @@ def _llm_answer(question, row, history=(), others=()):
         ctx["stock_ids"] |= ctx2["stock_ids"]
         ev = ev + ev2
     talk = [{"角色": "使用者" if r == "user" else "助理", "內容": str(m)[:400]} for r, m in list(history)[-6:]]
-    payload = {"公開分析包": bundle(row, ev[:5]), "比較對象": comp, "方法說明": agent.methodology(),
-               "之前的對話": talk, "這一句": question}
+    payload = {"公開分析包": bundle(row, ev[:n_ev]), "比較對象": comp, "方法說明": agent.methodology(),
+               "之前的對話": talk, "這一句": question, **(extra or {})}
     errors, attempts = [], []
     for attempt in range(1, MAX_REWRITE + 1):
         prompt = json.dumps(payload, ensure_ascii=False)
