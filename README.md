@@ -1,7 +1,10 @@
 # Multibagger Scout（台股潛力股偵察員）
 
-## 🌐 線上試用：https://multibagger-scout.streamlit.app（部署中，尚未開放）
+## 🌐 線上試用：[點我開啟網站](https://aiot-finalproject-multibaggerscout-aiagent-jq7jh2gv47qpqhvptxq.streamlit.app/)
 
+> 網址：https://aiot-finalproject-multibaggerscout-aiagent-jq7jh2gv47qpqhvptxq.streamlit.app/ 
+> 免費主機 12 小時沒人使用會休眠，打開時若看到喚醒畫面，按一下按鈕等約半分鐘即可。
+>
 > 不用安裝，打開就能用：高潛力股清單（預設前 10 檔）、AI 個股分析（多倍股雷達、AI 深入報告與對話；可用自己的 Gemini 金鑰不受次數限制）、回測成果、當日重要事件、方法說明。
 > 線上是公開精簡版，不含財報與股價的實際數值（FinMind 授權）；完整版（K 線、財報數字）需在本機執行，見 [USAGE.md](USAGE.md)。
 
