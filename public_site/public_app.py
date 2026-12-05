@@ -10,6 +10,7 @@ public_app.py －線上精簡版（2026-12-01，使用者要求；DESIGN 2.3 延
   4. 當日重要事件：證交所重大訊息（政府開放資料；Gemini 精選並回原文核對，每天最多呼叫一次）
                    ＋媒體 RSS 標題與連結（只列連結、檢查網域）
   5. 方法說明：knowledge/methodology.md
+  （12-05 新增）使用說明：給第一次來的訪客，三分鐘上手、各頁用途、名詞白話、AI 次數與自己的金鑰、常見問題
   6. 關於：專題介紹與限制
   不含：K 線、財報與股價數值（用到 FinMind 原始數值），只在本機的 local_site/chat_app.py。
   公開分析包與清單由 export_public.py 在本機匯出（分析日也在匯出時算好，線上不需要股價）。
@@ -29,6 +30,7 @@ public_app.py －線上精簡版（2026-12-01，使用者要求；DESIGN 2.3 延
 """
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -85,6 +87,78 @@ PUBLIC_NOTE = ("這是公開的精簡版：只放彙總的回測結果、官方�
                "個股分析需要的股價與財報屬於 FinMind 授權資料，不能公開散布，只在研究者本機執行。")
 
 
+def page_guide():
+    """使用說明（2026-12-05 使用者要求）：給第一次來的一般訪客，白話、不放個股數字。"""
+    _, mid, _ = st.columns([1, 8, 1])
+    with mid:
+        st.markdown("## 📘 使用說明")
+        st.markdown("這個網站用 AI 和歷史資料，替台股上市公司排出「未來 5 年可能成為多倍股」的潛力名次，"
+                    "並說明理由。**它只做排序參考，不預測股價，也不是買賣建議。**")
+
+        st.markdown("#### 三分鐘上手")
+        c = st.columns(3)
+        with c[0]:
+            sc.card("①", "看清單", "到「🚀 高潛力股」看模型排在最前面的 10 檔")
+        with c[1]:
+            sc.card("②", "點一檔", "看名次、等級、多倍股雷達和重點摘要")
+        with c[2]:
+            sc.card("③", "問 AI", "按「AI 深入報告」，或點「接下來可以問」、在右側直接提問")
+        st.markdown("&nbsp;")
+
+        with st.container(border=True):
+            st.markdown("**每一頁可以做什麼**")
+            st.markdown(
+                "| 頁面 | 可以做什麼 |\n|---|---|\n"
+                "| 🚀 高潛力股 | 看當年排名最前面的股票。「顯示」可選前 10 檔、高潛力全部或高＋中；「更多篩選」可選產業與規模。"
+                "選過去的分析日（2018–2020），還能看到 5 年後是否真的成為多倍股 |\n"
+                "| 🤖 AI 分析 | 單一股票的名次、等級、公司在做什麼、多倍股雷達、重點摘要、AI 深入報告，右側可以問 AI。"
+                "上方「上一檔／下一檔」可以照清單順序看下去 |\n"
+                "| 📊 回測 | 模型在過去三輪測試中的表現：有沒有比隨便挑好、扣掉交易成本後的報酬 |\n"
+                "| 📰 當日重要事件 | 證交所今天的重大訊息精選，以及財經媒體頭條連結 |\n"
+                "| 📖 方法說明 | 多倍股怎麼定義、怎麼避免偷看未來的資料、模型與規則怎麼運作 |")
+
+        with st.container(border=True):
+            st.markdown("**看懂一檔股票的順序**")
+            st.markdown(
+                "1. **潛力等級與名次**：當年全市場前 5% 是「高」、5%～20% 是「中」。名次只代表排序\n"
+                "2. **多倍股雷達**：看它在全市場的位置、各等級過去真的成為多倍股的比例、和過去多倍股像不像\n"
+                "3. **重點摘要**：模型看重的因素、要注意的風險（🚩 規則提醒）、相似的過去案例\n"
+                "4. **AI 深入報告**（選用）：AI 再整理為什麼排前面、風險、和過去多倍股比較，以及最近的官方公告\n"
+                "5. **問 AI**：例如「為什麼排在前面？」「有什麼風險？」「它是做什麼的？」「跟另一檔比呢？」")
+
+        with st.container(border=True):
+            st.markdown("**名詞白話對照**")
+            st.markdown(
+                "| 名詞 | 白話 |\n|---|---|\n"
+                "| 多倍股 | 之後 5 年含息報酬在全市場前 5%，而且營收每年成長 10% 以上 |\n"
+                "| 分析日 | 每年 4 月底；模型只用這一天以前已公開的資料 |\n"
+                "| 潛力等級 | 當年全市場名次：前 5% 高、5%～20% 中、其餘低 |\n"
+                "| 模型分數 | 只用來排序，不是上漲機率 |\n"
+                "| 模型主要依據 | 讓這檔排名往前的因素，不代表數值高或低 |\n"
+                "| 🚩 盈餘品質 | 帳面上有獲利，但多半還沒變成現金 |\n"
+                "| 🚩 估值偏高 | 股價相對淨值或相對獲利，比九成公司都貴 |\n"
+                "| 數字來源 | 報告裡每個數字都由程式計算，並由程式核對 AI 寫出的數字 |")
+
+        with st.container(border=True):
+            st.markdown("**AI 次數與自己的金鑰**")
+            st.markdown(
+                f"- 網站的 AI 全站每天最多 {DAILY_AI_LIMIT} 次，每位訪客每次瀏覽最多 {SESSION_AI_LIMIT} 次；"
+                "AI 深入報告、每次提問、點「接下來可以問」各算 1 次\n"
+                "- 次數用完時，仍然可以看清單、雷達、重點摘要與回測\n"
+                "- 想不受次數限制：在「🤖 AI 分析」右側展開「🔑 用自己的 Gemini 金鑰」，照步驟到 Google AI Studio "
+                "免費申請後貼上。金鑰只存在這次瀏覽，重新整理後要再貼一次")
+
+        with st.container(border=True):
+            st.markdown("**常見問題**")
+            st.markdown(
+                "- **打開時看到喚醒畫面？** 免費主機 12 小時沒人用會休眠，按按鈕等約半分鐘就好\n"
+                "- **為什麼沒有股價和財報數字？** 這些屬於授權資料，不能公開散布；公開版只放分析結果\n"
+                "- **排名多久更新？** 每年 4 月底一次；今天的股價漲跌不會改變排名\n"
+                "- **「高」等級就會漲嗎？** 不會。過去回測中，即使是「高」等級，多數股票也沒有成為多倍股\n"
+                "- **AI 說的可以信嗎？** 報告與回答中的數字都經程式核對；但 AI 不預測股價，也不給買賣建議")
+        st.markdown(f'<div class="mbs-foot">ⓘ {sc.DISCLAIMER}</div>', unsafe_allow_html=True)
+
+
 def page_about():
     _, mid, _ = st.columns([1, 8, 1])
     with mid:
@@ -102,7 +176,7 @@ def page_about():
             sc.card("報告數字正確率", "1.000", "E4：Agent 經數字核對；直接用 LLM 為 0.623")
         st.markdown("&nbsp;")
         with st.container(border=True):
-            st.markdown("**這個網站有什麼**")
+            st.markdown("**這個網站有什麼**（完整操作方式見「📘 使用說明」）")
             st.markdown("- 🤖 **AI 分析**：選一檔股票，看名次、等級、模型看重的因素與風險提醒；想深入可產生 AI 深入報告，或直接問 AI\n"
                         "- 📊 **回測**：模型在三輪歷史測試中的表現，包含勝過隨機的程度與扣交易成本後的報酬\n"
                         "- 📰 **當日重要事件**：證交所上市公司重大訊息精選（官方開放資料），以及大型財經媒體的頭條連結\n"
@@ -371,7 +445,7 @@ def public_chat(sid, row, rep):
             try:
                 out = pa.ask(q, row, sess, history=hist)
             except agent.LLMError as e:
-                out = {"status": "limited", "answer": str(e)}
+                out = {"status": "limited", "answer": pa.friendly(e)}
     msg = out["answer"]
     if out.get("external") and out.get("official"):
         msg += "\n\n🌐 外部資料：公開資訊觀測站、證交所重大訊息（數字與日期已和原文比對）。"
@@ -526,8 +600,24 @@ def public_radar(row, meta):
             st.caption("沒有相似的成功案例。")
 
 
+def load_secret_key():
+    """Streamlit Cloud 的 Secrets：最上層的設定會變成環境變數；若放在 [區塊] 底下則不會，這裡一併找出來。
+    只把值放進這個程序的環境變數，不印出、不寫入檔案。"""
+    if os.environ.get("GEMINI_API_KEY"):
+        return
+    try:
+        sec = st.secrets
+        val = sec.get("GEMINI_API_KEY") or next(
+            (v.get("GEMINI_API_KEY") for v in sec.values() if hasattr(v, "get") and v.get("GEMINI_API_KEY")), None)
+    except Exception:                          # 本機沒有 secrets.toml 時 st.secrets 會丟例外；改用 .env（agent._api_key）
+        return
+    if val:
+        os.environ["GEMINI_API_KEY"] = str(val).strip()
+
+
 def main():
     st.set_page_config(page_title="Multibagger Scout", page_icon="📈", layout="wide")
+    load_secret_key()
     st.markdown(sc.CSS, unsafe_allow_html=True)
     agent.LLM_GUARD = quota_guard          # 全站每日 AI 上限（只在本程式啟用）
     agent.set_session_key(st.session_state.get("pub_user_key"))   # 訪客自己的金鑰；沒有就清除，改用網站金鑰
@@ -541,6 +631,7 @@ def main():
 
 PAGES = {
     "screen": st.Page(page_screen, title="高潛力股", icon="🚀", default=True, url_path="screen"),
+    "guide": st.Page(page_guide, title="使用說明", icon="📘", url_path="guide"),
     "ai": st.Page(page_ai, title="AI 分析", icon="🤖", url_path="ai"),
     "backtest": st.Page(sc.page_backtest, title="回測", icon="📊", url_path="backtest"),
     "news": st.Page(sc.page_news, title="當日重要事件", icon="📰", url_path="news"),

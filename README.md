@@ -223,6 +223,7 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 3. 到 [Streamlit Community Cloud](https://share.streamlit.io/) 用 GitHub 登入 → New app → 選本 repo、分支 `main`、主檔案（Main file path）填 **`public_site/public_app.py`**；Advanced settings 的 Python 版本選 **3.12**（`requirements.txt` 已固定為本機測過的套件版本）
 4. （建議）Advanced settings → Secrets 填入 `GEMINI_API_KEY = "..."`；不填時「當日重要事件」改列原文主旨，AI 深入報告與提問只有自己貼金鑰的訪客能用
 5. 部署後檢查：六個分頁都能開、沒有個股股價或財報數字、看不到開發者選單；「當日重要事件」與個股的「公司在做什麼」有內容（確認證交所與公開資訊觀測站從雲端主機連得到）
+6. **之後更新**：push 到 `main` 後網站會自動拉新程式，但不會重新載入已匯入的模組；改到 `site_common.py`、`agent.py`、`news.py`、`public_site/public_agent.py` 等被匯入的檔案時，要到 Manage app →「⋮」→ **Reboot app** 重新啟動，否則可能出現 AttributeError
 
 > 線上的 `cache/` 是暫存的：網站休眠喚醒或重新部署後會清空，因此 ① 每日 200 次的計數會重新計算；② 重大訊息只看得到證交所最近一個發言日（不會累積歷史）；③ AI 回應快取要重新建立。作業展示用途可以接受，正式服務需改用外部儲存。
 >

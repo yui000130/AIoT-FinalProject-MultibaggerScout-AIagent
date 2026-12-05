@@ -161,6 +161,28 @@ DEEP_Q = ("這是「AI 深入報告」，讀者是一般投資人。依序用下
 NEWS_Q = "它最近有什麼重要的公告或近況？"
 
 
+def friendly(e):
+    """LLM 錯誤 → 給訪客看的白話說明（不顯示 .env、HTTP 代碼等設定細節）。"""
+    msg = str(e)
+    if "GEMINI_API_KEY" in msg:
+        return "網站目前沒有設定 AI 金鑰，先顯示程式產生的內容；你可以在右側「🔑 用自己的 Gemini 金鑰」使用 AI"
+    if "拒絕" in msg:
+        return "AI 金鑰無效或已失效，先顯示程式產生的內容"
+    if "額度" in msg or "上限" in msg:
+        return msg
+    return "AI 暫時無法使用，先顯示程式產生的內容，請稍後再試"
+
+
+def _news_fallback(wmap, why):
+    """近況段落 LLM 不能用或未通過核對時：直接列出官方重大訊息原文主旨（程式產生，不經 LLM）。"""
+    items = [(k, v) for k, v in wmap.items() if v.get("kind") != "profile"][:5]
+    head = f"{why}。" if why else ""
+    if not items:
+        return head + "官方重大訊息中最近沒有這家公司的公告。"
+    return head + "最近的官方重大訊息（原文主旨）：\n" + "\n".join(
+        f"- {v['date']} {v['subject'][:80]} [{k}]" for k, v in items)
+
+
 def deep_report(row):
     """AI 深入報告（2026-12-05 使用者選擇）：兩段各自核對後合併。
     ① 分析：分析包＋多倍股雷達比較 → LLM（agent.check_text 核對 E 編號數字，最多 3 輪）
@@ -174,14 +196,17 @@ def deep_report(row):
     try:
         a = _llm_answer(DEEP_Q, row, extra=extra, n_ev=3)   # 只給名次、家數、等級；不給分數與基準率
     except agent.LLMError as e:
-        a, note = {"status": "failed"}, str(e)
+        a, note = {"status": "failed"}, friendly(e)
     if a["status"] != "ok":
         text, ev = template_report(row)
         a = {"status": "template", "answer": text, "evidence": ev}
     try:
         n = news.company_news(NEWS_Q, row["stock_id"], row["name"], want_profile=True, want_news=True)
     except agent.LLMError as e:
-        n = {"status": "limited", "answer": f"目前無法使用 LLM（{e}）。", "wmap": {}, "media": []}
+        n = {"status": "limited", "answer": "", "wmap": {}, "media": [], "why": friendly(e)}
+    if n["status"] != "ok":                      # 不顯示「目前無法使用 LLM（…）」這類內部訊息，改列原文主旨
+        why = n.get("why") or ("AI 暫時無法整理近況" if "無法使用 LLM" in n["answer"] else "AI 整理未通過核對")
+        n = dict(n, answer=_news_fallback(n["wmap"], why))
     return {"status": a["status"], "answer": a["answer"], "evidence": a["evidence"], "note": note,
             "news": {"status": n["status"], "answer": n["answer"], "wmap": n.get("wmap", {}),
                      "media": n.get("media", [])}}
@@ -242,7 +267,7 @@ def report(row):
         r = _llm_answer(REPORT_Q, row)
     except agent.LLMError as e:
         text, ev = template_report(row)
-        return {"status": "template", "answer": text, "evidence": ev, "note": str(e)}
+        return {"status": "template", "answer": text, "evidence": ev, "note": friendly(e)}
     if r["status"] == "ok":
         return r
     text, ev = template_report(row)
