@@ -16,7 +16,7 @@ app.py －Streamlit 網站（資料管線 Demo＋個股分析）
 之後規劃加入的頁面（見 DESIGN.md）：
   - （延伸）全市場篩選、回測成果
 
-執行：streamlit run app.py
+執行：streamlit run local_site/app.py --server.address localhost
 頁首須顯示免責聲明：研究與教學用途，不構成投資建議。
 
 輸入：使用者操作
@@ -27,8 +27,15 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-import analysis_page
-import demo_pipeline as dp
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]          # 專案根目錄：共用模組 agent.py、news.py、site_common.py 在這裡
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import analysis_page  # noqa: E402
+import demo_pipeline as dp  # noqa: E402
 
 DISCLAIMER = ("資料管線雛形：示範特徵與 5 年結果的計算，非模型預測，也不是選股建議。"
               "研究與教學用途，不構成投資建議。")

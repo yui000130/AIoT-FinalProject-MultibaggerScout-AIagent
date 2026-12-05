@@ -10,20 +10,25 @@ public_agent.py －線上精簡版的 AI Agent（2026-12-01，使用者同意；
     其他問題 → 用分析包＋方法說明回答（名次、家數、分數、基準率要引用證據並經 agent.check_text 核對）
   不使用 Planner（工具選擇用關鍵字規則），以節省額度；所有呼叫都經 agent.llm_call，受 agent.LLM_GUARD 的每日上限限制。
 
-輸入：public/public_pack.json、knowledge/methodology.md；GEMINI_API_KEY（環境變數）
+輸入：public_site/data/public_pack.json、knowledge/methodology.md；GEMINI_API_KEY（環境變數）
 輸出：dict（answer、status、evidence、web_items、media）
 執行：由 public_app.py 呼叫
 """
 
 import json
 import re
+import sys
 from functools import lru_cache
+from pathlib import Path
 
-import agent
-import demo_pipeline as dp
-import news
+ROOT = Path(__file__).resolve().parents[1]          # 專案根目錄：共用模組 agent.py、news.py、site_common.py 在這裡
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-PACK = dp.BASE / "public" / "public_pack.json"
+import agent  # noqa: E402
+import news  # noqa: E402
+
+PACK = Path(__file__).resolve().parent / "data" / "public_pack.json"
 MAX_REWRITE = 3
 PROFILE_WORDS = agent.FOLLOW_KEYWORDS["company_profile"]
 NEWS_WORDS = agent.FOLLOW_KEYWORDS["company_news"]

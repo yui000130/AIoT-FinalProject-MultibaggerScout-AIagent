@@ -108,7 +108,7 @@
 - [x] 台積電 4 季 EPS 與收盤價，與券商 App 核對 5/5 一致；另以 Yahoo 股市核對 4 季 EPS、3 個月營收、收盤價，8/8 一致（[`results/tsmc_crosscheck.csv`](results/tsmc_crosscheck.csv)）
 - [x] 系統設計文件（`DESIGN.md`）與規劃中程式的骨架
 - [x] 全市場資料收集（[`collect_data.py`](collect_data.py)）：1,322 檔（含 2012 年後下市）× 7 種資料，9,256 個任務 0 失敗；之後補抓減資、分割參考價，以及延伸用的外資持股與三大法人買賣超，共 11 種，皆 0 失敗；2026-11-12 研究範圍改用證交所上市清單與終止上市名單，為 1,171 家（現在上市 1,089、2012 年後終止上市 82）；可中斷接續、自動等待 API 額度。結果見 [`results/collect_summary.md`](results/collect_summary.md)
-- [x] 資料管線 Demo 網頁：示範特徵、5 年含息報酬與營收成長的計算（有全市場資料就用全市場，否則用 30 檔抽樣）（[`app.py`](app.py)、[`demo_pipeline.py`](demo_pipeline.py)），見下方 [Demo 網頁](#demo-網頁)
+- [x] 資料管線 Demo 網頁：示範特徵、5 年含息報酬與營收成長的計算（有全市場資料就用全市場，否則用 30 檔抽樣）（[`app.py`](local_site/app.py)、[`demo_pipeline.py`](demo_pipeline.py)），見下方 [Demo 網頁](#demo-網頁)
 
 ### 核心目標（全部完成）
 
@@ -120,18 +120,18 @@
 - [x] 2 條領域規則（盈餘品質、估值過高），附固定說明與文獻出處（[`rules.py`](rules.py)、[`knowledge/`](knowledge/)）：Sloan (1996)、Lakonishok et al. (1994)，門檻只用訓練特徵年計算（[`results/rule_thresholds.csv`](results/rule_thresholds.csv)）
 - [x] LLM Agent（[`agent.py`](agent.py)）：模型分數與當年名次、SHAP、kNN 相似案例、領域規則、Gemini（`gemini-3.5-flash-lite`）報告與數字核對（最多 3 輪，失敗改用模板報告）、追問；`python agent.py` 自我檢查
 - [x] 實驗 E4 報告品質（[`evaluate.py`](evaluate.py)）：Agent vs 直接 LLM，90 個樣本 × 3 次；數字正確率 Agent 1.000、直接 LLM 0.623（差 +0.377，95% 信賴區間 0.359～0.397），Agent 模板退回率 10.4%；結果見 [`results/e4_summary.csv`](results/e4_summary.csv) 與 DESIGN 11.5
-- [x] Streamlit 個股分析頁（[`analysis_page.py`](analysis_page.py)，`app.py` 分頁④）：F1–F4 皆為真資料；分析日 2018–2026 可評分（2021 年起為上線版模型，無測試結果）
+- [x] Streamlit 個股分析頁（[`local_site/analysis_page.py`](local_site/analysis_page.py)，`local_site/app.py` 分頁④）：F1–F4 皆為真資料；分析日 2018–2026 可評分（2021 年起為上線版模型，無測試結果）
 
 ### 延伸目標（視時程加入）
 
 - [x] 基本面確認加入 EPS 條件（另存為 `y_main_eps`；幾乎不篩選，主要標記仍只用營收，見 DESIGN 11.4）
 - [x] E5 敏感度分析（[`evaluate.py`](evaluate.py)）：對照標記 `y_raw` 與營收門檻 5% / 10% / 15% 各自重訓 LightGBM；門檻 10%、15% 勝過隨機的輪次多於 `y_raw` 與 5%，沒有單一門檻三輪皆最好；結果見 [`results/e5_sensitivity.csv`](results/e5_sensitivity.csv) 與 DESIGN 11.5（觀察期 3 年、結束價 5 / 60 日列為 Future Work）
-- [x] 對話式網站（[`chat_app.py`](chat_app.py)，2026-12-01，只在本機）：首頁高潛力股清單（全市場篩選 F5 第一版）、K 線、多倍股雷達、右側可收合對話（追問可問方法、同業比較、歷年變化、公司介紹與近況）
+- [x] 對話式網站（[`local_site/chat_app.py`](local_site/chat_app.py)，2026-12-01，只在本機）：首頁高潛力股清單（全市場篩選 F5 第一版）、K 線、多倍股雷達、右側可收合對話（追問可問方法、同業比較、歷年變化、公司介紹與近況）
 - [x] 新聞與公司資訊（[`news.py`](news.py)）：證交所重大訊息與公開資訊觀測站公司基本資料（Gemini 整理，數字與日期回原文核對）；經濟日報、工商時報、TechNews、MoneyDJ 只列標題與連結（這些網站不允許 AI 使用內容）
 - [ ] E4 使用者人工評分
 - [x] 網站回測成果頁（F6）與全市場篩選的條件篩選（產業、市值）：`chat_app.py`「回測」頁與首頁
 - [x] E2 納入交易成本（[`results/e2_portfolio_net.csv`](results/e2_portfolio_net.csv)）：手續費與證交稅，報酬約少 1 個百分點，結論不變
-- [x] 線上精簡版 [`public_app.py`](public_app.py)（高潛力股清單、AI 分析與多倍股雷達、回測、當日重要事件、方法說明；不含 FinMind 數值；每日 AI 上限），已模擬部署測試
+- [x] 線上精簡版 [`public_site/public_app.py`](public_site/public_app.py)（高潛力股清單、AI 分析與多倍股雷達、回測、當日重要事件、方法說明；不含 FinMind 數值；每日 AI 上限），已模擬部署測試
 - [ ] 實際部署至 Streamlit Community Cloud（步驟見下方「線上精簡版」，由專案擁有者執行）
 
 各項目未完成時的替代方案見 [DESIGN.md](DESIGN.md) 第 2.3 節。
@@ -178,7 +178,7 @@ python -c "import verify_data as v; [v.fetch(d, '0050', v.START_DATE) for d in (
                            # 補抓 0050 作為對照（2 次 API）
 python build_dataset.py    # 分頁④需要：2013–2020 資料集＋2021–2026 特徵（需全市場資料）
 python train.py            # 分頁④需要：三輪模型＋上線版模型
-streamlit run app.py       # 瀏覽器開啟 http://localhost:8501（全市場第一次開啟約需 4 分鐘計算特徵，之後讀本機快取）
+streamlit run local_site/app.py --server.address localhost   # 瀏覽器開啟 http://localhost:8501（全市場第一次開啟約需 4 分鐘計算特徵，之後讀本機快取）
 ```
 
 分頁④「個股分析」的 LLM 報告與追問需要在 `.env` 設定 `GEMINI_API_KEY`；沒有金鑰時仍可使用，報告改為程式產生的模板報告。
@@ -186,7 +186,7 @@ streamlit run app.py       # 瀏覽器開啟 http://localhost:8501（全市場�
 **對話式網站（2026-12-01，第一版）**：同樣只在本機執行，需要 `build_dataset.py`、`train.py` 的結果。
 
 ```bash
-streamlit run chat_app.py --server.address localhost --server.port 8503 --theme.base dark
+streamlit run local_site/chat_app.py --server.address localhost --server.port 8503 --theme.base dark
 python collect_data.py --update-prices   # （選用）補抓上市中股票與 0050 的最新股價，K 線才會畫到最近（約 1,100 次 API）
 ```
 
@@ -202,7 +202,7 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 
 `public_app.py` 只放**不含 FinMind 個股原始數值**的內容：**高潛力股清單**（預設前 10 檔，可選高潛力全部或高＋中；名次、等級、模型主要依據、規則提醒、產業、規模，2018–2020 附事後結果）、**AI 分析**（公開分析包＋官方資料，含多倍股雷達、重點摘要、AI 深入報告、接下來可以問與提問）、回測（`results/` 彙總數字）、當日重要事件（證交所重大訊息＋媒體頭條連結）、方法說明、關於。K 線與財報數值只在本機的 `chat_app.py`。
 
-**公開分析包**（`public/public_pack.json`）由 `python export_public.py` 在本機匯出：最新一年每檔的名次、等級、分數、模型看重的因素（推高或拉低）、特徵在全市場偏高或偏低、規則是否觸發、相似案例；不含財報、股價、特徵值與門檻。每年重跑 `build_dataset.py`、`train.py` 後要再匯出一次。
+**公開分析包**（`public_site/data/public_pack.json`）由 `python export_public.py` 在本機匯出：最新一年每檔的名次、等級、分數、模型看重的因素（推高或拉低）、特徵在全市場偏高或偏低、規則是否觸發、相似案例；不含財報、股價、特徵值與門檻。每年重跑 `build_dataset.py`、`train.py` 後要再匯出一次。
 
 | 安全設計 | 說明 |
 |---|---|
@@ -215,9 +215,9 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 
 **部署步驟（由專案擁有者執行）**：
 
-1. 本機先試看：`streamlit run public_app.py`
+1. 本機先試看（在專案根目錄執行）：`streamlit run public_site/public_app.py`
 2. 確認 repo 沒有 `data/`、`models/`、`cache/`、`.env`（`git status` 與 GitHub 網頁各看一次）
-3. 到 [Streamlit Community Cloud](https://share.streamlit.io/) 用 GitHub 登入 → New app → 選本 repo、分支 `main`、主檔案 `public_app.py`；Advanced settings 的 Python 版本選 **3.12**（`requirements.txt` 已固定為本機測過的套件版本）
+3. 到 [Streamlit Community Cloud](https://share.streamlit.io/) 用 GitHub 登入 → New app → 選本 repo、分支 `main`、主檔案（Main file path）填 **`public_site/public_app.py`**；Advanced settings 的 Python 版本選 **3.12**（`requirements.txt` 已固定為本機測過的套件版本）
 4. （建議）Advanced settings → Secrets 填入 `GEMINI_API_KEY = "..."`；不填時「當日重要事件」改列原文主旨，AI 深入報告與提問只有自己貼金鑰的訪客能用
 5. 部署後檢查：六個分頁都能開、沒有個股股價或財報數字、看不到開發者選單；「當日重要事件」與個股的「公司在做什麼」有內容（確認證交所與公開資訊觀測站從雲端主機連得到）
 
@@ -305,14 +305,18 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 ├── evaluate.py               # 已完成：E1–E3 回測、Baseline 比較與特徵關聯；E4 報告品質；E5 敏感度分析
 ├── rules.py                  # 領域規則檢查（盈餘品質、估值過高）
 ├── agent.py                  # 已完成：LLM Agent（工具、報告、數字核對、追問）
-├── app.py                    # Streamlit 網站（資料管線 Demo＋個股分析頁）
-├── chat_app.py               # 對話式網站（高潛力股清單、K 線、多倍股雷達、報告、對話；只在本機）
 ├── news.py                   # 證交所重大訊息與媒體 RSS（快取在 cache/news/，不上傳）
-├── public_app.py             # 線上精簡版（高潛力股、AI 分析、回測、當日重要事件、方法說明；可公開部署）
-├── public_agent.py           # 線上版 AI Agent（只用公開分析包與官方資料）
-├── export_public.py          # 匯出公開分析包與清單 public/*.json（不含 FinMind 數值）
+├── export_public.py          # 匯出公開分析包與清單 → public_site/data/*.json（不含 FinMind 數值）
+├── site_common.py            # 兩個網站共用：版面、報告呈現、回測頁、當日重要事件頁（只讀 results/ 與官方資料）
+├── public_site/              # 線上精簡版（可公開部署；Streamlit Cloud 主檔 public_site/public_app.py）
+│   ├── public_app.py         # 高潛力股、AI 分析（深入報告、自己的金鑰）、回測、當日重要事件、方法說明、關於
+│   ├── public_agent.py       # 線上版 AI Agent（只用公開分析包與官方資料）
+│   └── data/                 # 公開分析包與清單（export_public.py 匯出，會上傳）
+├── local_site/               # 本機版（含 FinMind 數值，只在本機執行）
+│   ├── chat_app.py           # 對話式網站（高潛力股清單、K 線、多倍股雷達、報告、對話）
+│   ├── app.py                # 資料管線 Demo＋個股分析頁（舊版）
+│   └── analysis_page.py      # 個股分析頁（F1–F4；按下按鈕才呼叫 Gemini）
 ├── USAGE.md                  # 使用說明
-├── analysis_page.py          # 個股分析頁（F1–F4；按下按鈕才呼叫 Gemini）
 ├── knowledge/                # 規則說明與文獻出處
 │   └── README.md
 ├── results/                  # 驗證結果、Demo 截圖、訓練筆數與實驗 E1–E3 結果

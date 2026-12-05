@@ -11,10 +11,10 @@ export_public.py －匯出「公開分析包」（2026-12-01，使用者同意�
   不匯出：股價、財報、10 項特徵的數值、規則門檻、報酬、距離。
 
 輸入：data/dataset.parquet、data/live_features.parquet、models/（與 agent.py 相同）
-  （12-02 加入）高潛力股清單 public/public_screen.json：2018 起每年所有評分樣本的名次、等級、分數、產業、
+  （12-02 加入）高潛力股清單 public_site/data/public_screen.json：2018 起每年所有評分樣本的名次、等級、分數、產業、
     規模（市值在當年全市場前 20% 大型、後 20% 小型、其餘中型）、事後結果（只有結果已揭曉的年份：是／否／無法判定）；
     多倍股傾向：結果已揭曉的多倍股中位數相對全體是偏高、偏低或差不多（文字，不含數值），放在 public_pack 的 meta。
-輸出：public/public_pack.json、public/public_screen.json（會上傳，供 public_app.py 讀取）
+輸出：public_site/data/public_pack.json、public_site/data/public_screen.json（會上傳，供 public_site/public_app.py 讀取）
 執行：python export_public.py（約 3 分鐘，不呼叫任何 API）；每年 build_dataset.py、train.py 重跑後再匯出一次
 """
 
@@ -26,8 +26,8 @@ import pandas as pd
 import agent
 import demo_pipeline as dp
 
-OUT = dp.BASE / "public" / "public_pack.json"
-SCREEN = dp.BASE / "public" / "public_screen.json"
+OUT = dp.BASE / "public_site" / "data" / "public_pack.json"
+SCREEN = dp.BASE / "public_site" / "data" / "public_screen.json"
 FIRST_SCORED = 2018   # 最早可評分的分析日（DESIGN 5.6）
 TOP_FACTORS = 5
 

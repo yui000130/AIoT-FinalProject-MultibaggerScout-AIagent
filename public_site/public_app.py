@@ -2,16 +2,16 @@
 public_app.py －線上精簡版（2026-12-01，使用者要求；DESIGN 2.3 延伸「部署」的第一步）
 
 用途：可以公開部署的版本，只放「不含 FinMind 個股原始數值」的內容（六頁）：
-  1. 高潛力股（首頁，12-02）：public/public_screen.json；各等級過去命中比例；顯示前 10 檔／高潛力全部／高＋中
+  1. 高潛力股（首頁，12-02）：public_site/data/public_screen.json；各等級過去命中比例；顯示前 10 檔／高潛力全部／高＋中
      （12-05 使用者決定預設前 10 檔），產業、規模收在「更多篩選」；最新一年附模型主要依據與規則提醒；2018–2020 附事後結果
-  2. AI 分析：public_agent.py＋公開分析包（public/public_pack.json）；回清單／上一檔／下一檔、分析卡、公司介紹、
+  2. AI 分析：public_agent.py＋公開分析包（public_site/data/public_pack.json）；回清單／上一檔／下一檔、分析卡、公司介紹、
      多倍股雷達（文字版）、重點摘要（程式產生）→ AI 深入報告（12-05：分析＋近期官方公告）、接下來可以問、追問（顯示全站今天剩餘 AI 次數；訪客可改用自己的 Gemini 金鑰，不受次數限制）
   3. 回測：results/ 的彙總數字（E1、E2〔含扣交易成本〕、各潛力等級命中比例、E5）
   4. 當日重要事件：證交所重大訊息（政府開放資料；Gemini 精選並回原文核對，每天最多呼叫一次）
                    ＋媒體 RSS 標題與連結（只列連結、檢查網域）
   5. 方法說明：knowledge/methodology.md
   6. 關於：專題介紹與限制
-  不含：K 線、財報與股價數值（用到 FinMind 原始數值），只在本機的 chat_app.py。
+  不含：K 線、財報與股價數值（用到 FinMind 原始數值），只在本機的 local_site/chat_app.py。
   公開分析包與清單由 export_public.py 在本機匯出（分析日也在匯出時算好，線上不需要股價）。
 
 安全設計：
@@ -22,23 +22,29 @@ public_app.py －線上精簡版（2026-12-01，使用者要求；DESIGN 2.3 延
     不寫入檔案或 log；使用時不計入全站與每次瀏覽的上限
   - 外部連結只顯示白名單媒體自己網域的 http(s) 連結（news.safe_link）；頁面文字跳脫 HTML
 
-輸入：public/*.json、results/*.csv、knowledge/methodology.md、公開資訊觀測站、證交所 OpenAPI、四家媒體 RSS；
+輸入：public_site/data/*.json、results/*.csv、knowledge/methodology.md、公開資訊觀測站、證交所 OpenAPI、四家媒體 RSS；
       選用 GEMINI_API_KEY（線上放在 Streamlit Secrets；沒有時顯示程式產生的報告與原文主旨）
 輸出：網頁
-執行：streamlit run public_app.py（本機試看）；部署步驟見 README「線上精簡版」
+執行：streamlit run public_site/public_app.py（本機試看；在專案根目錄執行）；部署步驟見 README「線上精簡版」
 """
 
 import json
+import sys
 import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]          # 專案根目錄：共用模組 agent.py、news.py、site_common.py 在這裡
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import pandas as pd
 import streamlit as st
 
-import agent
-import chat_app as ca        # 共用版面、回測頁與新聞頁（chat_app 被匯入時不會執行它自己的 main）
-import demo_pipeline as dp
-import news
-import public_agent as pa
+import agent  # noqa: E402
+import demo_pipeline as dp  # noqa: E402
+import news  # noqa: E402
+import public_agent as pa  # noqa: E402
+import site_common as sc  # noqa: E402  共用版面、回測頁與當日重要事件頁（不匯入本機版）
 
 DAILY_AI_LIMIT = 200         # 全站每天最多真的呼叫 Gemini 幾次（讀快取不算；使用者決定，2026-12-01）
 SESSION_AI_LIMIT = 20        # 每位訪客每次瀏覽最多幾次 AI 動作（報告＋提問；2026-12-05 使用者由 10 改為 20）
@@ -89,11 +95,11 @@ def page_about():
         st.info(PUBLIC_NOTE)
         c = st.columns(3)
         with c[0]:
-            ca.card("多倍股定義", "前 5%", "5 年含息報酬全市場前 5%，且營收年複合成長 ≥ 10%")
+            sc.card("多倍股定義", "前 5%", "5 年含息報酬全市場前 5%，且營收年複合成長 ≥ 10%")
         with c[1]:
-            ca.card("驗證方式", "3 輪", "只用結果已揭曉的過去資料學習，再拿之後的年份測試")
+            sc.card("驗證方式", "3 輪", "只用結果已揭曉的過去資料學習，再拿之後的年份測試")
         with c[2]:
-            ca.card("報告數字正確率", "1.000", "E4：Agent 經數字核對；直接用 LLM 為 0.623")
+            sc.card("報告數字正確率", "1.000", "E4：Agent 經數字核對；直接用 LLM 為 0.623")
         st.markdown("&nbsp;")
         with st.container(border=True):
             st.markdown("**這個網站有什麼**")
@@ -106,7 +112,7 @@ def page_about():
             st.markdown("- 模型只有部分輪次明顯勝過隨機，訊號弱且不穩定；分數只代表排序，不是上漲機率\n"
                         "- 多倍股非常稀少（約 3%），即使排在前面，多數仍不會成為多倍股\n"
                         "- 研究與教學用途，不構成投資建議")
-        st.markdown(f'<div class="mbs-foot">ⓘ {ca.DISCLAIMER}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="mbs-foot">ⓘ {sc.DISCLAIMER}</div>', unsafe_allow_html=True)
 
 
 def own_key():
@@ -207,7 +213,7 @@ def nav_bar(sid):
 
 def page_ai():
     meta, pack = pa.load_pack()
-    s = ca.ss()
+    s = sc.ss()
     st.markdown("### 🤖 AI 個股分析")
     st.caption(f"排名依 {meta['as_of']} 已公開的資料（共 {meta['count']} 檔上市公司），不是今天的股價。"
                "公開版不含財報與股價的實際數值；AI 寫出的數字都經程式核對。")
@@ -225,12 +231,12 @@ def page_ai():
                     f'<span class="meta">{row["industry"]}</span></div>', unsafe_allow_html=True)
         c = st.columns(3)
         with c[0]:
-            ca.card("潛力等級", row["level"], "前 5% 高、5%～20% 中", ca.LEVEL_COLOR.get(row["level"]))
+            sc.card("潛力等級", row["level"], "前 5% 高、5%～20% 中", sc.LEVEL_COLOR.get(row["level"]))
         with c[1]:
-            ca.card("當年名次", f"{row['rank']}<span style='font-size:0.9rem;color:#9CA3AF'> / {row['n']}</span>",
+            sc.card("當年名次", f"{row['rank']}<span style='font-size:0.9rem;color:#9CA3AF'> / {row['n']}</span>",
                     f"{row['year']} 年全市場")
         with c[2]:
-            ca.card("模型分數", f"{row['score']:.3f}", "只用來排序，不是上漲機率")
+            sc.card("模型分數", f"{row['score']:.3f}", "只用來排序，不是上漲機率")
         st.caption(f"模型用 {row['train_years'][0]}–{row['train_years'][1]} 年、5 年後結果已揭曉的資料學習；"
                    f"訓練期間隨便挑一檔，約 {row['base_rate']:.1%} 成為多倍股。{row['tested']}。")
 
@@ -262,7 +268,7 @@ def page_ai():
                         unsafe_allow_html=True)
             if rep.get("note"):
                 st.caption(rep["note"])
-            ca.chat_answer(rep["answer"], {"evidence": rep["evidence"]}, key=f"pubrep_{sid}")
+            sc.chat_answer(rep["answer"], {"evidence": rep["evidence"]}, key=f"pubrep_{sid}")
             if rep_key in s:
                 deep_news(rep["news"])
             else:
@@ -282,7 +288,7 @@ def page_ai():
             st.markdown("**相似的過去案例**（結果已揭曉；相似不代表會有相同結果）")
             st.markdown("\n".join(f"- {c['stock_id']} {c['name']}（{c['year']} 年，{c['industry']}）：{c['outcome']}"
                                   for c in row["cases"]))
-        st.markdown(f'<div class="mbs-foot">ⓘ {ca.DISCLAIMER}　分析結果由研究者本機計算後匯出；公司資料與公告來自公開資訊觀測站、證交所</div>',
+        st.markdown(f'<div class="mbs-foot">ⓘ {sc.DISCLAIMER}　分析結果由研究者本機計算後匯出；公司資料與公告來自公開資訊觀測站、證交所</div>',
                     unsafe_allow_html=True)
 
     with side_col:
@@ -300,7 +306,7 @@ def deep_report_button(row, rep_key):
         if st.button("🔎 產生 AI 深入報告", type="primary", width="stretch"):
             use_ai()
             with st.spinner("AI 整理分析與近期公告，並核對數字與日期…"):
-                ca.ss()[rep_key] = pa.deep_report(row)
+                sc.ss()[rep_key] = pa.deep_report(row)
             st.rerun()
     else:
         st.caption(f"這次瀏覽的 {SESSION_AI_LIMIT} 次 AI 已用完。")
@@ -311,10 +317,10 @@ def deep_news(n):
     """深入報告的「最近發生什麼」：官方重大訊息（W 編號，日期與數字已和原文比對）＋媒體標題連結。"""
     st.markdown("**最近發生什麼**　<span style='color:#9CA3AF;font-size:0.8rem'>證交所重大訊息、公開資訊觀測站</span>",
                 unsafe_allow_html=True)
-    ca.chat_answer(n["answer"], {"evidence": [], "web_items": n["wmap"]}, key="pubdeep_news")
+    sc.chat_answer(n["answer"], {"evidence": [], "web_items": n["wmap"]}, key="pubdeep_news")
     if n["media"]:
         st.markdown("**相關媒體標題**（只列連結）\n" + "\n".join(
-            f"- [{ca.md_safe(m['title'])}]({m['link']})　{m['source']}" for m in n["media"][:5]))
+            f"- [{sc.md_safe(m['title'])}]({m['link']})　{m['source']}" for m in n["media"][:5]))
     st.caption("證交所開放資料只提供最近一個發言日的重大訊息；線上版重新啟動後不保留更早的紀錄，"
                "所以這裡通常只看得到最近一兩天。更早的公告請到 [公開資訊觀測站](https://mops.twse.com.tw/mops/#/web/t05st01) 查詢。")
 
@@ -332,7 +338,7 @@ def suggest_buttons(sid, row):
 
 
 def public_chat(sid, row, rep):
-    s = ca.ss()
+    s = sc.ss()
     hist = s.setdefault(("pub_chat", sid), [])
     sess = s.setdefault(("pub_web", sid), {})
     res = {"evidence": rep["evidence"], "web_items": sess.get("web_items", {})}
@@ -352,7 +358,7 @@ def public_chat(sid, row, rep):
                     if role == "user":
                         st.markdown(msg.replace("<", "&lt;").replace(">", "&gt;"))
                     else:
-                        ca.chat_answer(msg, res, key=f"pub_{sid}_{i}")
+                        sc.chat_answer(msg, res, key=f"pub_{sid}_{i}")
         can_ask = session_left() > 0 and (own_key() or daily_left() > 0)
         q = st.chat_input("問點什麼…" if can_ask else ("這次瀏覽的 AI 次數已用完" if daily_left() > 0
                                                      else "全站今天的 AI 額度已用完，明天再來"),
@@ -376,7 +382,7 @@ def public_chat(sid, row, rep):
         msg += "\n\n🌐 外部資料：公開資訊觀測站、證交所重大訊息（數字與日期已和原文比對）。"
     if out.get("media"):
         msg += "\n\n**相關媒體標題**（只列連結）：\n" + "\n".join(
-            f"- [{ca.md_safe(m['title'])}]({m['link']})　{m['source']}" for m in out["media"])
+            f"- [{sc.md_safe(m['title'])}]({m['link']})　{m['source']}" for m in out["media"])
     hist += [("user", q), ("assistant", msg)]
     st.rerun()
 
@@ -388,11 +394,11 @@ def page_methodology():
         md = (dp.BASE / "knowledge" / "methodology.md").read_text(encoding="utf-8")
         body = "## " + md.split("\n## ", 1)[1]            # 開頭的寫作規則是給維護者的，不顯示
         st.markdown(body.replace("## ", "#### "))
-        st.markdown(f'<div class="mbs-foot">ⓘ {ca.DISCLAIMER}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="mbs-foot">ⓘ {sc.DISCLAIMER}</div>', unsafe_allow_html=True)
 
 
 # ───────────── 高潛力股清單（公開版：只有名次、等級、分數、產業、規模、事後結果，不含財報數值） ─────────────
-SCREEN_FILE = dp.BASE / "public" / "public_screen.json"
+SCREEN_FILE = Path(__file__).resolve().parent / "data" / "public_screen.json"
 
 
 @st.cache_data(show_spinner=False)
@@ -418,17 +424,17 @@ def flag_text(row):
 
 def track_record_cards():
     """各等級過去實際成為多倍股的比例（三輪回測彙總；由 results/ 計算，不寫死數字）。"""
-    tr = ca.level_track_record().groupby("等級")[["家數", "多倍股"]].sum()
+    tr = sc.level_track_record().groupby("等級")[["家數", "多倍股"]].sum()
     rate = {k: tr.loc[k, "多倍股"] / tr.loc[k, "家數"] for k in tr.index}
     c = st.columns(3)
     with c[0]:
-        ca.card("過去「高」等級", f"{rate['高']:.1%}", f"{int(tr.loc['高', '家數'])} 檔中成為多倍股的比例",
-                ca.LEVEL_COLOR["高"])
+        sc.card("過去「高」等級", f"{rate['高']:.1%}", f"{int(tr.loc['高', '家數'])} 檔中成為多倍股的比例",
+                sc.LEVEL_COLOR["高"])
     with c[1]:
-        ca.card("過去「中」等級", f"{rate['中']:.1%}", f"{int(tr.loc['中', '家數'])} 檔中成為多倍股的比例",
-                ca.LEVEL_COLOR["中"])
+        sc.card("過去「中」等級", f"{rate['中']:.1%}", f"{int(tr.loc['中', '家數'])} 檔中成為多倍股的比例",
+                sc.LEVEL_COLOR["中"])
     with c[2]:
-        ca.card("隨便挑一檔", f"{rate['全體（基準）']:.1%}", "全市場平均（對照用）")
+        sc.card("隨便挑一檔", f"{rate['全體（基準）']:.1%}", "全市場平均（對照用）")
     st.caption("數字來自三輪歷史回測。排名前面的股票，成為多倍股的比例比隨便挑高一些，但多數仍然不會；"
                "「高」不一定比「中」準，等級只代表排序，不是保證。")
 
@@ -508,7 +514,7 @@ def page_screen():
         if rows:
             st.session_state["pub_sid"] = show.iloc[rows[0]]["代號"]
             st.switch_page(PAGES["ai"])
-        st.markdown(f'<div class="mbs-foot">ⓘ {ca.DISCLAIMER}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="mbs-foot">ⓘ {sc.DISCLAIMER}</div>', unsafe_allow_html=True)
 
 
 # ───────────── 多倍股雷達（公開版：文字與類別，不含財報數值） ─────────────
@@ -531,7 +537,7 @@ def public_radar(row, meta):
         st.markdown(f"排第 **{row['rank']} / {row['n']}**，約為前 **{pct:.1%}**，潛力等級 **{row['level']}**。")
         # ② 等級過去表現
         st.markdown("**② 各等級過去實際成為多倍股的比例（三輪回測）**")
-        tr = ca.level_track_record()
+        tr = sc.level_track_record()
         lv = tr.groupby("等級")[["家數", "多倍股"]].sum().reindex(["高", "中", "低", "全體（基準）"]).reset_index()
         lv["比例"] = [f"{k}/{m}（{k / m:.1%}）" for k, m in zip(lv["多倍股"], lv["家數"])]
         st.dataframe(lv[["等級", "比例"]], hide_index=True, width="stretch")
@@ -559,10 +565,10 @@ def public_radar(row, meta):
 
 def main():
     st.set_page_config(page_title="Multibagger Scout", page_icon="📈", layout="wide")
-    st.markdown(ca.CSS, unsafe_allow_html=True)
+    st.markdown(sc.CSS, unsafe_allow_html=True)
     agent.LLM_GUARD = quota_guard          # 全站每日 AI 上限（只在本程式啟用）
     agent.set_session_key(st.session_state.get("pub_user_key"))   # 訪客自己的金鑰；沒有就清除，改用網站金鑰
-    ca.ss()
+    sc.ss()
     # 換頁時 Streamlit 會清掉沒顯示的元件狀態；清單篩選重新指定一次，回清單時才會保留
     for k in [k for k in st.session_state if isinstance(k, str) and
               (k in ("ps_year", "ps_show", "ps_size") or k.startswith("ps_ind_"))]:
@@ -573,8 +579,8 @@ def main():
 PAGES = {
     "screen": st.Page(page_screen, title="高潛力股", icon="🚀", default=True, url_path="screen"),
     "ai": st.Page(page_ai, title="AI 分析", icon="🤖", url_path="ai"),
-    "backtest": st.Page(ca.page_backtest, title="回測", icon="📊", url_path="backtest"),
-    "news": st.Page(ca.page_news, title="當日重要事件", icon="📰", url_path="news"),
+    "backtest": st.Page(sc.page_backtest, title="回測", icon="📊", url_path="backtest"),
+    "news": st.Page(sc.page_news, title="當日重要事件", icon="📰", url_path="news"),
     "methodology": st.Page(page_methodology, title="方法說明", icon="📖", url_path="methodology"),
     "about": st.Page(page_about, title="關於", icon="ℹ️", url_path="about"),
 }

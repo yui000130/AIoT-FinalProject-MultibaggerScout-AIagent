@@ -10,9 +10,9 @@
 
 | 網站 | 啟動指令 | 網址 | 用途 | 可以公開嗎 |
 |---|---|---|---|---|
-| **對話式網站**（主要使用） | `streamlit run chat_app.py --server.address localhost --server.port 8503` | http://localhost:8503 | 找高潛力股、看分析、問 AI | ❌ 只在本機（含 FinMind 個股資料） |
-| 線上精簡版 | `streamlit run public_app.py` | http://localhost:8501 | 高潛力股清單、AI 分析（含雷達）、回測、當日重要事件、方法說明 | ✅ 可以部署 |
-| 資料管線 Demo（舊版） | `streamlit run app.py` | http://localhost:8501 | 檢查特徵與 5 年結果怎麼算 | ❌ 只在本機 |
+| **對話式網站**（主要使用） | `streamlit run local_site/chat_app.py --server.address localhost --server.port 8503` | http://localhost:8503 | 找高潛力股、看分析、問 AI | ❌ 只在本機（含 FinMind 個股資料） |
+| 線上精簡版 | `streamlit run public_site/public_app.py` | http://localhost:8501 | 高潛力股清單、AI 分析（含雷達）、回測、當日重要事件、方法說明 | ✅ 可以部署 |
+| 資料管線 Demo（舊版） | `streamlit run local_site/app.py --server.address localhost` | http://localhost:8501 | 檢查特徵與 5 年結果怎麼算 | ❌ 只在本機 |
 
 平常使用**對話式網站**就好。終端機要停止網站時按 `Ctrl + C`。
 
@@ -197,7 +197,7 @@ python agent.py      # 自我檢查：分數一致、時間限制、數字核對
 python news.py       # 只抓重大訊息與媒體標題並印出筆數（不呼叫 AI）
 python -c "import evaluate; evaluate.run_e2_costs()"     # E2 扣交易成本 → results/e2_portfolio_net.csv
 python -c "import evaluate; evaluate.run_level_hits()"   # 各等級命中比例 → results/e1_level_hits.csv
-python export_public.py   # 匯出公開分析包與清單 → public/*.json（並自動檢查沒有原始數值）
+python export_public.py   # 匯出公開分析包與清單 → public_site/data/*.json（並自動檢查沒有原始數值）
 ```
 
 - `data/`、`models/`、`cache/`、`.env` 永遠不要上傳（已在 `.gitignore`）
