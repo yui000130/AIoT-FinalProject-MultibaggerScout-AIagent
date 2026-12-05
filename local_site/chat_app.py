@@ -4,6 +4,8 @@ chat_app.py －對話式個股分析網站（第一版，2026-12-01，使用者�
 用途：輸入股票 → 看 K 線與模型評分 → 產生 Agent 報告 → 對話追問。
   版面依使用者提供的範本（深色、上方搜尋、K 線圖、主要按鈕、導覽列）重新設計；
   功能沿用 agent.py（Algorithm 1）：數字一律由程式計算，LLM 只整理文字，報告與追問都經數字核對。
+  12-05 加入線上版的改善：清單預設前 10 檔（前 10／高全部／高＋中）、各等級過去命中比例、最新一年的模型主要依據與規則提醒、
+  更多篩選、三步驟引導；分析頁回清單／上一檔／下一檔、「接下來可以問」按鈕、白話用詞（共用元件在 site_common.py）。
   分頁：首頁（搜尋＋高潛力股清單，DESIGN 2.3 延伸 F5）、分析（K 線、評分卡、多倍股雷達、報告、右側可收合的對話）、
         新聞（網路查詢，尚未開放）、歷史（本次開啟後分析過的股票）
   多倍股雷達與清單只顯示程式計算的統計，不進 LLM 證據包、不改模型與標記。
@@ -34,8 +36,9 @@ if str(ROOT) not in sys.path:
 import agent  # noqa: E402
 import demo_pipeline as dp  # noqa: E402
 import news  # noqa: E402
-from site_common import (CSS, DISCLAIMER, LEVEL_COLOR, card, chat_answer,  # noqa: E402
-                         level_track_record, md_safe, news_media, page_backtest, render)
+from site_common import (CSS, DISCLAIMER, FLAG_HELP, LEVEL_COLOR, REASON_HELP, SHOW_OPTS, card,  # noqa: E402
+                         chat_answer, flag_text, level_track_record, load_public_pack, md_safe, news_media,
+                         page_backtest, reason_text, render, suggest_buttons, track_record_cards)
 from site_common import page_news as common_page_news  # noqa: E402
 
 UP, DOWN = "#EF5350", "#26A69A"          # 台股慣例：漲紅、跌綠
@@ -413,6 +416,9 @@ def chat_section(sid, year, res):
                     else:
                         chat_answer(msg, res, key=f"src_{sid}_{year}_{i}")
         q = st.chat_input("問點什麼…", key="chat_q")
+    pending = s.pop("pending_q", None)
+    if not q and pending and pending[0] == (sid, year):
+        q = pending[1]
     if not q:
         return
     with box:
@@ -455,13 +461,11 @@ def page_home():
         st.markdown("## 📈 Multibagger Scout")
         st.caption("輸入一檔台股上市公司，Agent 只用分析當時已公開的資料，評估它未來 5 年成為「基本面驅動暴漲股」的潛力，"
                    "並用證據、相似案例與領域規則說明理由。")
+        st.info("**怎麼用：** ① 在下方清單點一檔股票（或在搜尋框輸入代號、名稱，可加日期例如 `2330 2022-05-01`）"
+                "　→　② 看 K 線、評分與雷達，按「產生分析報告」　→　③ 點「接下來可以問」或在右側直接問 AI")
         if search_box("home_search"):
             st.switch_page(PAGES["analysis"])
         screener()
-        with st.expander("怎麼用"):
-            st.markdown("1. 從下方清單點一檔股票，或在上方輸入代號、名稱（可加日期，例如 `2330 2022-05-01` 回到當年分析）\n"
-                        "2. 在分析頁看 K 線、評分卡與多倍股雷達，按 **產生分析報告** 讓 Agent 撰寫報告\n"
-                        "3. 在右側對話框追問：報告內容、方法（門檻怎麼算）、同業比較、歷年變化")
         st.markdown(f'<div class="mbs-foot">ⓘ {DISCLAIMER}</div>', unsafe_allow_html=True)
 
 
@@ -486,31 +490,41 @@ def screen_year(year):
 
 
 def screener():
+    s = ss()
     names, years = stock_list()
     all_years = sorted({y for v in years for y in v if y >= 2018})
     st.markdown("#### 🚀 高潛力股清單")
-    c1, c2 = st.columns([1, 1])
+    st.caption(f"模型每年 4 月底用當時已公開的資料替全市場排名；最新一年的排名依 "
+               f"{dp.feature_date(all_years[-1]):%Y-%m-%d} 的資料，不是今天的股價。")
+    track_record_cards()
+    c1, c2 = st.columns([1.2, 2])
     year = c1.selectbox("分析日", all_years[::-1], format_func=lambda y: f"{dp.feature_date(y):%Y-%m-%d}",
-                        key="screen_year")
-    tier = c2.segmented_control("等級", ["高（前 5%）", "高＋中（前 20%）"], default="高（前 5%）", key="screen_tier")
+                        key="screen_year", help="過去年份可以對照 5 年後的事後結果，檢驗模型")
+    s.setdefault("screen_show", SHOW_OPTS[0])            # 用 session_state 給預設值，回清單時才能保留選擇
+    mode = c2.segmented_control("顯示", SHOW_OPTS, key="screen_show") or SHOW_OPTS[0]
     with st.spinner("計算全市場模型分數…"):
         res = screen_year(year)
     if res is None:
         st.caption("此分析日不評分。")
         return
     df, n, info = res
-    keep = ["高"] if tier != "高＋中（前 20%）" else ["高", "中"]
+    keep = ["高", "中"] if mode == SHOW_OPTS[2] else ["高"]
     view = df[df["等級"].isin(keep)].copy()
     # 條件篩選（DESIGN 2.1 F5）：只縮小清單，名次與等級仍是全市場排名
-    f1, f2 = st.columns([2, 1])
-    inds = f1.multiselect("產業", sorted(view["產業"].dropna().unique()), key=f"screen_ind_{year}",
-                          placeholder="全部產業")
-    cap = f2.selectbox("最低市值", [0, 50, 100, 300, 1000], key="screen_cap",
-                       format_func=lambda v: "不限" if v == 0 else f"{v:,} 億元以上")
+    with st.expander("更多篩選（產業、市值）"):
+        f1, f2 = st.columns([2, 1])
+        inds = f1.multiselect("產業", sorted(view["產業"].dropna().unique()), key=f"screen_ind_{year}",
+                              placeholder="全部產業")
+        cap = f2.selectbox("最低市值", [0, 50, 100, 300, 1000], key="screen_cap",
+                           format_func=lambda v: "不限" if v == 0 else f"{v:,} 億元以上")
     if inds:
         view = view[view["產業"].isin(inds)]
     if cap:
         view = view[view["市值（億元）"] >= cap]
+    n_all = len(view)
+    view = view.sort_values("名次")
+    if mode == SHOW_OPTS[0]:
+        view = view.head(10)
     if view.empty:
         st.caption("沒有符合條件的股票。")
         return
@@ -519,21 +533,28 @@ def screener():
         "名次": view["名次"], "代號": view["代號"], "名稱": view["名稱"], "產業": view["產業"], "等級": view["等級"],
         "模型分數": view["score"], "ROE": view["ROE"] * 100, "年營收成長率": view["年營收成長率"] * 100,
         "毛利率": view["毛利率"] * 100, "本益比": view["本益比"], "市值（億元）": view["市值（億元）"]})
+    meta, pack = load_public_pack()
+    if year == meta["year"]:              # 公開分析包只有最新一年（與線上版同一份），過去年份不顯示
+        show.insert(5, "模型主要依據", [reason_text(pack[x]) if x in pack else "—" for x in view["代號"]])
+        show.insert(6, "提醒", [flag_text(pack[x]) if x in pack else "" for x in view["代號"]])
     if known:
         show["事後：多倍股？"] = view["y_main"].map({1: "✅ 是", 0: "❌ 否"}).fillna("➖ 無法判定")
         show["事後：5 年含息報酬"] = view["5 年含息報酬"] * 100
-    st.caption(f"{dp.feature_date(year):%Y-%m-%d} 全市場 {n} 家評分樣本中，等級為{'、'.join(keep)}"
-               f"{'且符合篩選條件' if (inds or cap) else ''}的 {len(view)} 家（名次是全市場排名）。"
+    more = f"（符合條件共 {n_all} 家，可在「顯示」選全部）" if mode == SHOW_OPTS[0] and n_all > len(view) else ""
+    st.caption(f"{dp.feature_date(year):%Y-%m-%d} 全市場 {n} 家評分樣本，顯示 {len(view)} 家{more}（名次是全市場排名）。"
                f"模型：訓練特徵年 {info['train_years'][0]}–{info['train_years'][-1]}；{info['tested']}。"
-               "點一列可直接開啟分析。")
+               "**點一列就能開啟分析。**")
+    s["nav_list"] = (year, list(view["代號"]))           # 分析頁的「上一檔／下一檔」照這個順序
     pct = st.column_config.NumberColumn(format="%.1f%%")
     sel = st.dataframe(
         show, hide_index=True, width="stretch", height=min(38 * (len(show) + 1), 560),
-        on_select="rerun", selection_mode="single-row", key=f"screen_tbl_{year}_{len(keep)}",
+        on_select="rerun", selection_mode="single-row", key=f"screen_tbl_{year}_{mode}_{cap}_{len(inds)}",
         column_config={"模型分數": st.column_config.NumberColumn(format="%.3f"), "ROE": pct, "年營收成長率": pct,
                        "毛利率": pct, "本益比": st.column_config.NumberColumn(format="%.1f"),
                        "市值（億元）": st.column_config.NumberColumn(format="localized"),
-                       "事後：5 年含息報酬": st.column_config.NumberColumn(format="%+.0f%%")})
+                       "事後：5 年含息報酬": st.column_config.NumberColumn(format="%+.0f%%"),
+                       "模型主要依據": st.column_config.TextColumn(help=REASON_HELP),
+                       "提醒": st.column_config.TextColumn(help=FLAG_HELP)})
     if known:
         lab = view[view["y_main"].notna()]
         hit = int(lab["y_main"].sum())
@@ -541,12 +562,41 @@ def screener():
         st.caption(f"⚠️ 事後揭曉（分析當時看不到，不影響排名）：清單中可判定的 {len(lab)} 家有 {hit} 家成為多倍股"
                    f"（{hit / len(lab):.1%}）；全市場可判定 {len(base)} 家的比例為 {base['y_main'].mean():.1%}。")
     else:
-        st.caption("結果要 5 年後才揭曉；等級只代表相對排序，過去回測中「高」等級多數沒有成為多倍股（見分析頁的多倍股雷達）。")
+        st.caption("結果要 5 年後才揭曉；等級只代表相對排序，過去回測中「高」等級多數沒有成為多倍股。")
     rows = sel.selection.rows if sel and sel.selection else []
     if rows:
         sid = show.iloc[rows[0]]["代號"]
         select(sid, year)
         st.switch_page(PAGES["analysis"])
+
+
+def _goto(sid, year):
+    select(sid, year)
+
+
+def nav_bar(sid, year):
+    """回清單、上一檔、下一檔（照首頁清單目前的篩選與順序；只在同一個分析日有效）。"""
+    nav_year, lst = ss().get("nav_list", (None, []))
+    i = lst.index(sid) if nav_year == year and sid in lst else None
+    c = st.columns([1.2, 1, 1, 3])
+    if c[0].button("← 回清單", width="stretch"):
+        st.switch_page(PAGES["home"])
+    if i is not None:
+        c[1].button("◀ 上一檔", width="stretch", disabled=i == 0, on_click=_goto,
+                    args=(lst[i - 1] if i > 0 else sid, year))
+        c[2].button("下一檔 ▶", width="stretch", disabled=i == len(lst) - 1, on_click=_goto,
+                    args=(lst[i + 1] if i < len(lst) - 1 else sid, year))
+        c[3].caption(f"清單第 {i + 1} / {len(lst)} 檔")
+
+
+def local_suggestions(res, year):
+    """「接下來可以問」：程式依分析結果產生（不用 LLM）。公告是今天的資訊，只在最新一年的分析日提供（DESIGN 5.5）。"""
+    rules_out = (res.get("rules") or {}).get("rules", [])
+    hit = [r["rule"] for r in rules_out if r.get("triggered")]
+    return ["為什麼它排在前面？",
+            f"「{hit[0]}」是什麼意思？要擔心嗎？" if hit else "有什麼風險要注意？",
+            "跟同產業比起來呢？",
+            "它最近有什麼公告？" if year == agent.LAST_YEAR else "這幾年的變化如何？"]
 
 
 def page_analysis():
@@ -562,6 +612,7 @@ def page_analysis():
         s["chat_open"] = True
         st.rerun()
     sid, year = s["sid"], s["year"]
+    nav_bar(sid, year)
     if s["chat_open"]:
         main_col, side_col = st.columns([1.8, 1], gap="medium")
     else:
@@ -620,7 +671,7 @@ def analysis_main(sid, year):
             card("當年名次", f"{sc['rank']}<span style='font-size:0.9rem;color:#9CA3AF'> / {sc['n']}</span>",
                  f"{year} 年評分樣本")
         with c[2]:
-            card("模型分數", f"{sc['score']:.3f}", f"未校準；基準率 {sc['base_rate']:.1%}")
+            card("模型分數", f"{sc['score']:.3f}", "只用來排序，不是上漲機率")
     else:
         with c[0]:
             card("潛力等級", "—", "此分析日不評分")
@@ -632,7 +683,8 @@ def analysis_main(sid, year):
     with c[3]:
         card("數字核對", badge, why[:18])
     if sc.get("ok"):
-        st.caption(f"模型訓練特徵年 {sc['train_years'][0]}–{sc['train_years'][-1]}；{sc['tested']}。")
+        st.caption(f"模型用 {sc['train_years'][0]}–{sc['train_years'][-1]} 年、5 年後結果已揭曉的資料學習；"
+                   f"訓練期間隨便挑一檔，約 {sc['base_rate']:.1%} 成為多倍股。{sc['tested']}。")
 
     radar_section(sid, year, res)
 
@@ -648,6 +700,10 @@ def analysis_main(sid, year):
         st.caption("尚未呼叫 LLM：下方先顯示程式產生的模板報告。")
 
     report_section(res, use_llm=(sid, year) in s["llm_on"])
+    if res["status"] != "limited" and suggest_buttons(local_suggestions(res, year), f"sug_{sid}_{year}",
+                                                      "pending_q", (sid, year)):
+        s["chat_open"] = True                    # 對話收起時先打開，問題才看得到
+        st.rerun()
     st.markdown(f'<div class="mbs-foot">ⓘ {DISCLAIMER}　資料來源：FinMind</div>', unsafe_allow_html=True)
     return res
 
@@ -710,6 +766,10 @@ def main():
         st.error("找不到資料集，請先執行 `python build_dataset.py` 與 `python train.py`。")
         st.stop()
     ss()
+    # 換頁時 Streamlit 會清掉沒顯示的元件狀態；清單篩選重新指定一次，回清單時才會保留
+    for k in [k for k in st.session_state if isinstance(k, str) and
+              (k in ("screen_year", "screen_show", "screen_cap") or k.startswith("screen_ind_"))]:
+        st.session_state[k] = st.session_state[k]
     st.navigation(list(PAGES.values()), position="top").run()
 
 

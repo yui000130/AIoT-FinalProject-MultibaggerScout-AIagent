@@ -11,6 +11,7 @@ site_common.py －兩個網站共用的版面與頁面（2026-12-05 使用者要
 """
 
 import html
+import json
 import re
 
 import altair as alt
@@ -20,6 +21,61 @@ import streamlit as st
 import agent
 import demo_pipeline as dp
 import news
+
+
+# ───────────── 高潛力股清單共用元件（2026-12-05 由 public_app.py 搬來，本機版也使用） ─────────────
+SHOW_OPTS = ["前 10 檔", "高潛力全部（前 5%）", "高＋中（前 20%）"]   # 使用者決定：預設只顯示前 10 檔
+RULE_SHORT = {"盈餘品質紅旗": "盈餘品質", "估值過高": "估值偏高"}
+PUBLIC_PACK = dp.BASE / "public_site" / "data" / "public_pack.json"
+
+
+@st.cache_data(show_spinner=False)
+def load_public_pack():
+    """公開分析包（export_public.py 匯出；只有最新一年）→ (meta, {代號: 分析包})；本機版清單用來顯示依據與提醒。"""
+    p = json.loads(PUBLIC_PACK.read_text(encoding="utf-8"))
+    return p["meta"], {s["stock_id"]: s for s in p["stocks"]}
+
+
+def reason_text(row):
+    """清單的「模型主要依據」：分析包裡讓排名往前的前兩個因素（不代表數值高或低）。
+    「產業」幾乎每檔都有，對使用者沒有資訊量，清單不列（分析頁仍完整列出）。"""
+    up = [f["feature"] for f in row["factors"] if f["direction"] == "推高" and f["feature"] != "產業"][:2]
+    return "、".join(up) if up else "—"
+
+
+def flag_text(row):
+    hit = [RULE_SHORT.get(r["rule"], r["rule"]) for r in row["rules"] if r["triggered"]]
+    return "🚩 " + "、".join(hit) if hit else ""
+
+
+REASON_HELP = "讓這檔排名往前的主要因素（不代表數值高或低；「產業」幾乎每檔都有，不列出）"
+FLAG_HELP = "領域規則：盈餘品質紅旗（獲利多半還沒變成現金）、估值偏高"
+
+
+def track_record_cards():
+    """各等級過去實際成為多倍股的比例（三輪回測彙總；由 results/ 計算，不寫死數字）。"""
+    tr = level_track_record().groupby("等級")[["家數", "多倍股"]].sum()
+    rate = {k: tr.loc[k, "多倍股"] / tr.loc[k, "家數"] for k in tr.index}
+    c = st.columns(3)
+    with c[0]:
+        card("過去「高」等級", f"{rate['高']:.1%}", f"{int(tr.loc['高', '家數'])} 檔中成為多倍股的比例", LEVEL_COLOR["高"])
+    with c[1]:
+        card("過去「中」等級", f"{rate['中']:.1%}", f"{int(tr.loc['中', '家數'])} 檔中成為多倍股的比例", LEVEL_COLOR["中"])
+    with c[2]:
+        card("隨便挑一檔", f"{rate['全體（基準）']:.1%}", "全市場平均（對照用）")
+    st.caption("數字來自三輪歷史回測。排名前面的股票，成為多倍股的比例比隨便挑高一些，但多數仍然不會；"
+               "「高」不一定比「中」準，等級只代表排序，不是保證。")
+
+
+def suggest_buttons(qs, key_prefix, pending_key, pending_value, disabled=False):
+    """「💡 接下來可以問」：點了把問題放進 session_state[pending_key]，由對話區在下一次執行時送出。"""
+    st.markdown("**💡 接下來可以問**")
+    cols = st.columns(len(qs))
+    for i, (col, q) in enumerate(zip(cols, qs)):
+        if col.button(q, key=f"{key_prefix}_{i}", width="stretch", disabled=disabled):
+            st.session_state[pending_key] = (pending_value, q)
+            return True
+    return False
 
 DISCLAIMER = "研究與教學用途，不構成投資建議。模型分數未經機率校準，不是上漲機率。"
 LEVEL_COLOR = {"高": "#F87171", "中": "#FBBF24", "低": "#94A3B8"}

@@ -328,13 +328,8 @@ def deep_news(n):
 def suggest_buttons(sid, row):
     """「接下來可以問」：點了直接送到右邊的問 AI（算 1 次）。"""
     can_ask = session_left() > 0 and (own_key() or daily_left() > 0)
-    st.markdown("**💡 接下來可以問**")
-    qs = pa.suggestions(row)
-    cols = st.columns(len(qs))
-    for i, (col, q) in enumerate(zip(cols, qs)):
-        if col.button(q, key=f"pub_sug_{sid}_{i}", width="stretch", disabled=not can_ask):
-            st.session_state["pub_pending_q"] = (sid, q)
-            st.rerun()
+    if sc.suggest_buttons(pa.suggestions(row), f"pub_sug_{sid}", "pub_pending_q", sid, disabled=not can_ask):
+        st.rerun()
 
 
 def public_chat(sid, row, rep):
@@ -406,37 +401,7 @@ def load_screen():
     return pd.DataFrame(json.loads(SCREEN_FILE.read_text(encoding="utf-8")))
 
 
-SHOW_OPTS = ["前 10 檔", "高潛力全部（前 5%）", "高＋中（前 20%）"]   # 2026-12-05 使用者決定：預設只顯示前 10 檔
-RULE_SHORT = {"盈餘品質紅旗": "盈餘品質", "估值過高": "估值偏高"}
-
-
-def reason_text(row):
-    """清單的「模型主要依據」：分析包裡讓排名往前的前兩個因素（不代表數值高或低）。
-    「產業」幾乎每檔都有，對使用者沒有資訊量，清單不列（AI 分析頁仍完整列出）。"""
-    up = [f["feature"] for f in row["factors"] if f["direction"] == "推高" and f["feature"] != "產業"][:2]
-    return "、".join(up) if up else "—"
-
-
-def flag_text(row):
-    hit = [RULE_SHORT.get(r["rule"], r["rule"]) for r in row["rules"] if r["triggered"]]
-    return "🚩 " + "、".join(hit) if hit else ""
-
-
-def track_record_cards():
-    """各等級過去實際成為多倍股的比例（三輪回測彙總；由 results/ 計算，不寫死數字）。"""
-    tr = sc.level_track_record().groupby("等級")[["家數", "多倍股"]].sum()
-    rate = {k: tr.loc[k, "多倍股"] / tr.loc[k, "家數"] for k in tr.index}
-    c = st.columns(3)
-    with c[0]:
-        sc.card("過去「高」等級", f"{rate['高']:.1%}", f"{int(tr.loc['高', '家數'])} 檔中成為多倍股的比例",
-                sc.LEVEL_COLOR["高"])
-    with c[1]:
-        sc.card("過去「中」等級", f"{rate['中']:.1%}", f"{int(tr.loc['中', '家數'])} 檔中成為多倍股的比例",
-                sc.LEVEL_COLOR["中"])
-    with c[2]:
-        sc.card("隨便挑一檔", f"{rate['全體（基準）']:.1%}", "全市場平均（對照用）")
-    st.caption("數字來自三輪歷史回測。排名前面的股票，成為多倍股的比例比隨便挑高一些，但多數仍然不會；"
-               "「高」不一定比「中」準，等級只代表排序，不是保證。")
+SHOW_OPTS = sc.SHOW_OPTS
 
 
 def page_screen():
@@ -451,7 +416,7 @@ def page_screen():
                     f"**目前的排名依 {meta['as_of']} 的資料**（每年更新一次，不是今天的股價）。"
                     "點一檔股票，就能看 AI 分析報告，也可以直接問 AI。")
         st.info("**怎麼用：** ① 在下方清單點一檔股票　→　② 看 AI 分析報告　→　③ 有問題直接問 AI")
-        track_record_cards()
+        sc.track_record_cards()
         c1, c2 = st.columns([1.2, 2])
         years = sorted(df["year"].unique(), reverse=True)
         year = c1.selectbox("分析日", years, format_func=lambda y: fdate[str(int(y))], key="ps_year",
@@ -479,8 +444,8 @@ def page_screen():
         show = v[["rank", "stock_id", "name", "industry", "level", "size"]].rename(columns={
             "rank": "名次", "stock_id": "代號", "name": "名稱", "industry": "產業", "level": "等級", "size": "規模"})
         if latest:                               # 分析包只有最新一年，過去年份沒有依據與提醒
-            show["模型主要依據"] = [reason_text(by_id[s]) if s in by_id else "—" for s in v["stock_id"]]
-            show["提醒"] = [flag_text(by_id[s]) if s in by_id else "" for s in v["stock_id"]]
+            show["模型主要依據"] = [sc.reason_text(by_id[s]) if s in by_id else "—" for s in v["stock_id"]]
+            show["提醒"] = [sc.flag_text(by_id[s]) if s in by_id else "" for s in v["stock_id"]]
         has_outcome = v["outcome"].notna().any()
         if has_outcome:
             show["事後：成為多倍股？"] = v["outcome"].map({"是": "✅ 是", "否": "❌ 否", "無法判定": "➖ 無法判定"}).values
@@ -497,10 +462,8 @@ def page_screen():
                            on_select="rerun" if latest else "ignore", selection_mode="single-row",
                            key=f"ps_tbl_{year}_{mode}_{size}_{len(inds)}",
                            column_config={
-                               "模型主要依據": st.column_config.TextColumn(
-                                   help="讓這檔排名往前的主要因素（不代表數值高或低；「產業」幾乎每檔都有，不列出）"),
-                               "提醒": st.column_config.TextColumn(
-                                   help="領域規則：盈餘品質紅旗（獲利多半還沒變成現金）、估值偏高")})
+                               "模型主要依據": st.column_config.TextColumn(help=sc.REASON_HELP),
+                               "提醒": st.column_config.TextColumn(help=sc.FLAG_HELP)})
         if has_outcome:
             lab = v[v["outcome"].isin(["是", "否"])]
             base = g[g["outcome"].isin(["是", "否"])]
