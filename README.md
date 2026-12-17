@@ -113,7 +113,7 @@
 - [x] 台積電 4 季 EPS 與收盤價，與券商 App 核對 5/5 一致；另以 Yahoo 股市核對 4 季 EPS、3 個月營收、收盤價，8/8 一致（[`results/tsmc_crosscheck.csv`](results/tsmc_crosscheck.csv)）
 - [x] 系統設計文件（`DESIGN.md`）與規劃中程式的骨架
 - [x] 全市場資料收集（[`collect_data.py`](collect_data.py)）：1,322 檔（含 2012 年後下市）× 7 種資料，9,256 個任務 0 失敗；之後補抓減資、分割參考價，以及延伸用的外資持股與三大法人買賣超，共 11 種，皆 0 失敗；2026-11-12 研究範圍改用證交所上市清單與終止上市名單，為 1,171 家（現在上市 1,089、2012 年後終止上市 82）；可中斷接續、自動等待 API 額度。結果見 [`results/collect_summary.md`](results/collect_summary.md)
-- [x] 資料管線 Demo 網頁（早期雛形）：示範特徵、5 年含息報酬與營收成長的計算（有全市場資料就用全市場，否則用 30 檔抽樣）（[`app.py`](local_site/app.py)、[`demo_pipeline.py`](demo_pipeline.py)），見下方 [早期資料管線 Demo](#早期資料管線-demo)
+- [x] 資料管線 Demo 網頁（早期雛形）：示範特徵、5 年含息報酬與營收成長的計算（有全市場資料就用全市場，否則用 30 檔抽樣）（[`app.py`](local_site/app.py)、[`demo_pipeline.py`](demo_pipeline.py)）
 
 ### 核心目標（全部完成）
 
@@ -198,7 +198,20 @@ RAG 知識庫、補齊已下市公司財報、其他領域規則（資產成長�
 
 ### 本機完整版
 
-對話式網站，只在本機執行（含 K 線與財報數值，FinMind 授權不允許公開），需要先跑完 `build_dataset.py`、`train.py`（步驟見下方「早期資料管線 Demo」的指令與 [USAGE.md](USAGE.md)）。
+對話式網站，只在本機執行（含 K 線與財報數值，FinMind 不允許再散布原始資料，所以不上傳、沒有公開網址）。第一次要先準備資料與模型（詳細步驟見 [USAGE.md](USAGE.md)）：
+
+```bash
+pip install -r requirements.txt
+python verify_data.py      # 抓 30 檔抽樣資料到 cache/（約 215 次 API，抓過就不再抓；股票清單也從這裡來）
+python collect_data.py     # 抓全市場資料到 data/raw/（約 9,300 次 API，約 4～5 小時，可中斷接續）
+                           #   進度：python collect_data.py --status
+python -c "import verify_data as v; [v.fetch(d, '0050', v.START_DATE) for d in ('TaiwanStockPrice', 'TaiwanStockDividendResult')]"
+                           # 補抓 0050 作為對照（2 次 API）
+python build_dataset.py    # 2013–2020 資料集＋2021–2026 特徵（需全市場資料）
+python train.py            # 三輪模型＋上線版模型
+```
+
+LLM 報告與追問需要在 `.env` 設定 `GEMINI_API_KEY`；沒有金鑰時仍可使用，報告改為程式產生的模板報告。啟動：
 
 ```bash
 streamlit run local_site/chat_app.py --server.address localhost --server.port 8503 --theme.base dark
@@ -212,47 +225,6 @@ python collect_data.py --update-prices   # （選用）補抓上市中股票與 
 | 回測 | E1 排序品質（各方法 vs 隨機區間）、E2 前 50 檔 5 年報酬 vs 0050、各潛力等級命中比例、E5 不同定義（只讀 `results/`） |
 | 新聞 | 當日重要事件：證交所重大訊息由 Gemini 精選（數字與日期回原文核對）；經濟日報、工商時報、TechNews、MoneyDJ 的 RSS 只列標題與連結（不交給 AI）；目前分析股票的近期消息 |
 | 歷史 | 本次開啟後分析過的股票 |
-
-### 早期資料管線 Demo
-
-> 資料管線雛形：示範特徵與 5 年結果的計算，非模型預測，也不是選股建議。研究與教學用途，不構成投資建議。
-
-在正式訓練模型之前，先把「特徵怎麼算、5 年後的結果怎麼判定」做成可以操作的網頁，確認計算規則照 [DESIGN.md](DESIGN.md) 實作。這個網頁**不訓練模型、不接 LLM、不呼叫 API**，只讀本機資料：有 `collect_data.py` 抓好的全市場資料（`data/raw/`）就用全市場，否則用 `verify_data.py` 的 30 檔抽樣（`cache/`）。頁面標示資料來源 FinMind（FinMind 授權要求）。
-
-| 分頁 | 內容 |
-|---|---|
-| ① 我們要找什麼樣的股票 | 用白話說明主要標記，並自動挑出三個例子：報酬遠高於 0050 且營收有成長、報酬高但營收沒成長、期間下市而無法判定 |
-| ② 時光機 | 選股票與特徵年，看當時可用的 10 項特徵（每項標明來源資料與公告時間、缺值原因）與 5 年後的結果 |
-| ③ 總表 | 每檔每年一列，可排序、可篩選 |
-
-② 時光機、③ 總表與 ① 的個股例子會顯示 FinMind 原始數值，只在本機有原始資料（`data/raw/` 或 `cache/`）時出現；沒有原始資料時只顯示 ① 的說明文字與 ④ 個股分析。
-
-![我們要找什麼樣的股票](results/demo/1_target.png)
-
-<details>
-<summary>其他兩個分頁的截圖</summary>
-
-![時光機](results/demo/2_time_machine.png)
-
-![30 檔總表](results/demo/3_table.png)
-
-</details>
-
-**在自己電腦上執行**（網頁只在本機開啟；FinMind 不允許再散布原始資料，所以原始資料不上傳、沒有公開網址）：
-
-```bash
-pip install -r requirements.txt
-python verify_data.py      # 抓 30 檔抽樣資料到 cache/（約 215 次 API，抓過就不再抓；股票清單也從這裡來）
-python collect_data.py     # （選用）抓全市場資料到 data/raw/（約 9,300 次 API，約 4～5 小時，可中斷接續）
-                           #   進度：python collect_data.py --status
-python -c "import verify_data as v; [v.fetch(d, '0050', v.START_DATE) for d in ('TaiwanStockPrice', 'TaiwanStockDividendResult')]"
-                           # 補抓 0050 作為對照（2 次 API）
-python build_dataset.py    # 分頁④需要：2013–2020 資料集＋2021–2026 特徵（需全市場資料）
-python train.py            # 分頁④需要：三輪模型＋上線版模型
-streamlit run local_site/app.py --server.address localhost   # 瀏覽器開啟 http://localhost:8501（全市場第一次開啟約需 4 分鐘計算特徵，之後讀本機快取）
-```
-
-分頁④「個股分析」的 LLM 報告與追問需要在 `.env` 設定 `GEMINI_API_KEY`；沒有金鑰時仍可使用，報告改為程式產生的模板報告。
 
 計算規則與限制（例如正式資料集建立前不做前 5% 排名、減資與分割的還原、興櫃期間排除、價格異常與 IFRS 口徑改變的處理）見 [DESIGN.md](DESIGN.md) 第 11.3 節。
 
