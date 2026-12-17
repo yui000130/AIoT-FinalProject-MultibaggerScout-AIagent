@@ -3,7 +3,7 @@ schema: spec-driven
 context: |
   Target: Academic conference paper for ICEIB 2027 (7th International Conference
   on Electronic Communications, Internet of Things and Big Data), following IEEE
-  conference style (`IEEEtran`, 4-8 pages, English, `paper/main.tex`).
+  conference style (`IEEEtran`, no page limit (course draft, not submitted), English, `paper/main.tex`).
 
   Required Paper Sections:
   1. Abstract (A-F: Attention Getter, But, Cure, Development, Experiments, Findings)

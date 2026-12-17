@@ -1,16 +1,17 @@
 # Multibagger Scout｜論文與報告文件
 
-台股潛力股探勘 AI Agent（Multibagger Scout）的 ICEIB 2027 研討會論文與期末報告工作區。
+台股潛力股探勘 AI Agent（Multibagger Scout）的期末論文（IEEE 研討會論文格式，原以 ICEIB 2027 為目標；課程作業，不投稿）與報告工作區。
 
 **2026-11-26 更新**：論文依系統設計文件 [`DESIGN.md`](../DESIGN.md) **v0.8** 與實際實驗結果（E1–E4）重寫；同日補上延伸實驗 E5（標記定義敏感度）。論文中的數字都來自本 repo 根目錄的 [`results/`](../results/)。
 
-**位置說明**：本資料夾原本是獨立的 repo [AIoT-DIC4](https://github.com/yui000130/AIoT-DIC4)，2026-11-26 搬進本 repo（含當天尚未推上 DIC4 的 E5 修改）；之後論文只在這裡修改，AIoT-DIC4 不再更新。沒有搬入的檔案：`IEEEtran.pdf`（舊版 PDF，本 repo 不上傳 PDF，改在 Overleaf 編譯）、`.agents/`（OpenSpec 的 AI 助手技能設定）。
+**位置說明**：本資料夾原本是獨立的 repo [AIoT-DIC4](https://github.com/yui000130/AIoT-DIC4)，2026-11-26 搬進本 repo（含當天尚未推上 DIC4 的 E5 修改）；之後論文只在這裡修改，AIoT-DIC4 不再更新。沒有搬入的檔案：`IEEEtran.pdf`（舊版 PDF；本 repo 只上傳 Overleaf 編譯的期末論文 PDF）、`.agents/`（OpenSpec 的 AI 助手技能設定）。
 
 ## 文件總覽
 
 | 文件 | 內容 | 狀態 |
 | --- | --- | --- |
-| [ICEIB 2027 論文草稿 (LaTeX)](main.tex) | IEEE `IEEEtran` 雙欄研討會論文，章節對應 A–Z 規範 | 2026-11-26 依 v0.8 與 E1–E5 結果重寫；PDF 需上傳 Overleaf 編譯（本機沒有 LaTeX） |
+| [期末論文 PDF](Multibagger_Scout_paper.pdf) | `main.tex` 在 Overleaf 編譯的結果 | 2026-12-17；改 `main.tex` 後要重新編譯並覆蓋這個檔案 |
+| [論文原始檔 (LaTeX)](main.tex) | IEEE `IEEEtran` 雙欄研討會論文格式（課程作業，不投稿、不限頁數），章節對應 A–Z 規範 | 2026-12-17 依 v0.9 擴充：架構圖、資料集與切分表、完整 E1–E5、潛力等級命中、網站實作；本機沒有 LaTeX，在 Overleaf 編譯 |
 | [OpenSpec 論文規格設定](openspec/config.yaml) | ICEIB + A–Z 寫作規範與 `000`–`006` 章節 Changes | 2026-11-26 更新 |
 | [專業摘要](專業摘要.md) | 約 500 字中文專業摘要 | 2026-11-26 加入實驗結果 |
 | [專題設計規範檢核](專題設計規範檢核.md) | 依 A2Z outline（2020 A-Z SOP）逐章檢核 | 原檢核保留，開頭加上目前補齊狀態 |
@@ -36,8 +37,8 @@
 - **E4 報告品質**：數字正確率 Agent 1.000、直接 LLM 0.623（差 +0.377，95% 信賴區間 0.359～0.397）；Agent 模板退回率 10.4%
 - **E5 標記敏感度（延伸）**：只看報酬前 5% 或營收門檻 5% 時，LightGBM 三輪只有第 3 輪 PR-AUC 高於隨機；門檻 10%、15% 勝過隨機的輪次與指標較多，沒有單一門檻三輪皆最好；主要標記維持 10%
 
-## 投稿前待辦
+## 待辦
 
-- 在 Overleaf 重新編譯 `main.tex`，確認頁數（4–8 頁）與表格版面，更新 PDF
-- 逐一點開引用 [1]、[3]、[6]、[8]、[11] 的原始頁面確認內容（來自 A–F 證據補強，尚未逐篇核對全文）
-- 確認作者與單位
+- 2026-12-17 已在 Overleaf 編譯（9 頁）並檢查版面：圖 1、表格位置、E4／E5 表格寬度都正常；之後改 `main.tex` 要重新編譯並覆蓋 `Multibagger_Scout_paper.pdf`
+- 引用 [1][6][7][8][11] 已上網核對（12-17）；[3] S&P 網站擋自動讀取，需手動核對 Introduction 那句「前四分之一基金幾乎無法連續五年留在前四分之一」
+- 作者與單位已確認：陳怡安 Yi-An Chen、許雁婷 Yan-Ting Hsu、游雅筑 Ya-Jhu You；中興大學資工系

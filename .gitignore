@@ -24,6 +24,8 @@ Thumbs.db
 # 個人用文件，不上傳
 github_repo_prompt.md
 *.pdf
+# 期末論文 PDF（Overleaf 編譯）要上傳
+!paper/Multibagger_Scout_paper.pdf
 
 # 收集的原始資料與模型（很大，不上傳）
 data/
