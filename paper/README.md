@@ -41,4 +41,4 @@
 
 - 2026-12-17 已在 Overleaf 編譯（9 頁）並檢查版面：圖 1、表格位置、E4／E5 表格寬度都正常；之後改 `main.tex` 要重新編譯並覆蓋 `Multibagger_Scout_paper.pdf`
 - 引用 [1][6][7][8][11] 已上網核對（12-17）；[3] S&P 網站擋自動讀取，需手動核對 Introduction 那句「前四分之一基金幾乎無法連續五年留在前四分之一」
-- 作者與單位已確認：陳怡安 Yi-An Chen、許雁婷 Yan-Ting Hsu、游雅筑 Ya-Jhu You；中興大學資工系
+- 作者與單位已確認：陳怡安 Yi-An Chen、許雁婷 Yan-Ting Hsu、游雅筑 Ya-Chu Yu；中興大學資工系
